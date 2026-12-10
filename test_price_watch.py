@@ -83,6 +83,9 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn('id="quote-2" open', quote_view)
         self.assertNotIn('id="quote-1" open', quote_view)
         self.assertIn('Open this booking on NCL', quote_view)
+        self.assertIn('data-capture-quote', quote_view)
+        self.assertIn('data-read-snapshot', quote_view)
+        self.assertIn("img-src 'self' blob:", self.request()[1]["Content-Security-Policy"])
         with self.store.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM history").fetchone()[0], 0)
         base = {"csrf": self.dashboard.csrf, "watch": "1"}

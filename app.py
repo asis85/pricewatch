@@ -71,7 +71,7 @@ class Dashboard:
                 ("Content-Type", content_type), ("Content-Length", str(len(body))),
                 ("Cache-Control", "no-store"), ("Referrer-Policy", "same-origin"),
                 ("X-Content-Type-Options", "nosniff"),
-                ("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+                ("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' blob:; "
                  "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
                 *extra,
             ])
@@ -235,7 +235,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div><p class="metadata">NCL · Package {e(source['packageId'])} · Guests {e(source['guests'])}
  · {e(source['stateroomTypeCode'])} {(' · ' + e(source['dates'])) if 'dates' in source else ''}</p>
 <h3>{e(watch['title'])}</h3><p>{e(watch['profile'])}</p></div>
-<a class="button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open on NCL ↗</a></div>
+<a class="button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer" data-ncl-window>Open on NCL ↗</a></div>
 <dl class="metrics"><div><dt>Last verified total</dt><dd>{money(current,currency)}</dd></div>
 <div><dt>Lowest recorded</dt><dd>{money(lowest,currency)}</dd></div>
 <div><dt>Price change</dt><dd>{money(delta,currency)}</dd></div>
@@ -245,13 +245,22 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <span>Last activity · {recent}<br>Next status check · {time_label(watch['next_check'])}</span></div>
 <details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
 <summary>Save an NCL quote or report an unavailable cabin</summary>
-<p><a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open this booking on NCL ↗</a>.
+<p><a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer" data-ncl-window>Open this booking on NCL ↗</a>.
 Continue to Offers and open View Guest Breakdown. Confirm the sailing, guest count,
 cabin category, rate, currency, packages and airfare match this watch. Use the exact Total including taxes and fees.</p>
 <form method="post" action="/record" class="fields" data-quote-form>{self.hidden(key)}
 <div class="wide screenshot" data-screenshot hidden tabindex="0">
 <label>Paste a PNG here or choose a screenshot<input type="file" accept="image/png"></label>
 <p>Crop to the exact Total in View Guest Breakdown. Price Watch discards the image after reading it.</p>
+<div data-snapshot-tools hidden>
+<p>Open the booking in its own window and bring up View Guest Breakdown. When prompted, share only the NCL window or tab.</p>
+<button type="button" data-capture-quote>Take snapshot</button>
+<figure data-snapshot-preview hidden>
+<img alt="Snapshot selected for price reading">
+<figcaption>Review the image before sending it to your Price Watch server.</figcaption>
+<button type="button" data-read-snapshot>Read total</button>
+<button type="button" data-discard-snapshot>Discard snapshot</button>
+</figure></div>
 <p data-screenshot-status role="status"></p></div>
 <label>Result<select name="result"><option value="total">Comparable total</option>
 <option value="unavailable"{" selected" if fields.get("result") == "unavailable" else ""}>Matching cabin or rate unavailable</option></select></label>
