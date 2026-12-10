@@ -66,6 +66,8 @@ class PriceWatchTests(unittest.TestCase):
         self.assertTrue(self.request(authorised=False)[0].startswith("401"))
         self.assertTrue(self.request("/healthz", authorised=False)[0].startswith("200"))
         self.assertTrue(self.request("/style.css")[0].startswith("200"))
+        self.assertEqual(self.request()[1]["Referrer-Policy"], "same-origin")
+        self.assertTrue(self.request("/check", {"watch": 1}, origin="null")[0].startswith("403"))
         self.assertTrue(self.request("/check", {"watch": 1}, origin="https://other.example")[0].startswith("403"))
         self.assertTrue(self.request("/check", {"watch": 1})[0].startswith("403"))
         status, headers, _ = self.create()

@@ -67,7 +67,7 @@ class Dashboard:
             body = body.encode() if isinstance(body, str) else body
             start(status, [
                 ("Content-Type", content_type), ("Content-Length", str(len(body))),
-                ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
+                ("Cache-Control", "no-store"), ("Referrer-Policy", "same-origin"),
                 ("X-Content-Type-Options", "nosniff"),
                 ("Content-Security-Policy", "default-src 'none'; style-src 'self'; "
                  "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
