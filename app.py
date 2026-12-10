@@ -13,8 +13,10 @@ from html import escape as e
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from quote_ocr import MAX_PNG_BYTES, read_png
 from tracking import BLOCKED, BLOCK_REASON, Mailer, Store, amount, money
 
+QUOTE_SCRIPT = Path(__file__).with_name("quote.js").read_bytes()
 CSS = Path(__file__).with_name("style.css").read_bytes()
 LABELS = {"manual": BLOCKED, "scheduled": BLOCKED, "total": "Manual quote",
           "unavailable": "Unavailable · manually reported"}
@@ -69,7 +71,7 @@ class Dashboard:
                 ("Content-Type", content_type), ("Content-Length", str(len(body))),
                 ("Cache-Control", "no-store"), ("Referrer-Policy", "same-origin"),
                 ("X-Content-Type-Options", "nosniff"),
-                ("Content-Security-Policy", "default-src 'none'; style-src 'self'; "
+                ("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
                  "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
                 *extra,
             ])
@@ -86,6 +88,11 @@ class Dashboard:
                             [("WWW-Authenticate", 'Basic realm="MyVoyageBoard Price Watch", charset="UTF-8"')])
         if method == "GET" and path == "/style.css":
             return response("200 OK", CSS, "text/css; charset=utf-8")
+        if method == "GET" and path == "/quote.js":
+            return response("200 OK", QUOTE_SCRIPT, "text/javascript; charset=utf-8")
+        if method == "POST" and path == "/quote-image":
+            status, body = self.quote_image(env)
+            return response(status, body, "text/plain; charset=utf-8")
         if method == "GET" and path == "/":
             query = env.get("QUERY_STRING", "")
             selected = re.fullmatch(r"quote=([1-9][0-9]{0,18})", query)
@@ -107,6 +114,27 @@ class Dashboard:
             return response("400 Bad Request", self.render(error=str(error) if isinstance(error, ValueError)
                                                            else "A required field is missing.", fields=fields if "fields" in locals() else None))
         return response("303 See Other", "", extra=[("Location", f"/#watch-{watch_id}")])
+
+    def quote_image(self, env):
+        token = env.get("HTTP_X_PRICEWATCH_CSRF", "").encode()
+        if env.get("HTTP_ORIGIN") != self.origin or not hmac.compare_digest(token, self.csrf.encode()):
+            return "403 Forbidden", "Reload Price Watch before submitting a screenshot."
+        if env.get("CONTENT_TYPE") != "image/png":
+            return "415 Unsupported Media Type", "Use a PNG screenshot."
+        try:
+            length = int(env.get("CONTENT_LENGTH") or "0")
+            watch_id = env.get("HTTP_X_PRICEWATCH_WATCH", "")
+            if not 0 < length <= MAX_PNG_BYTES or not re.fullmatch(r"[1-9][0-9]{0,17}", watch_id):
+                raise ValueError("Choose a watch and a PNG screenshot up to 5 MB.")
+            with self.store.connect() as db:
+                watch = db.execute("SELECT currency FROM watches WHERE id=?", (int(watch_id),)).fetchone()
+            if watch is None:
+                return "404 Not Found", "Watch not found."
+            return "200 OK", read_png(env["wsgi.input"].read(length), watch["currency"])
+        except ValueError as error:
+            return "400 Bad Request", str(error)
+        except RuntimeError as error:
+            return "503 Service Unavailable", str(error)
 
     def submit(self, path, fields):
         now = int(time.time())
@@ -151,7 +179,7 @@ class Dashboard:
         alert = f'<p role="alert" class="error">{e(error)}</p>' if error else ""
         return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Price Watch · MyVoyageBoard</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script defer src="/quote.js"></script></head><body>
 <header class="brand"><div class="shell"><a href="/" aria-label="MyVoyageBoard Price Watch home">
 <span class="brand-mark" aria-hidden="true">≈</span> MyVoyageBoard</a><span>PRICE WATCH</span></div></header>
 <main class="shell">
@@ -220,7 +248,11 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <p><a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open this booking on NCL ↗</a>.
 Continue to Offers and open View Guest Breakdown. Confirm the sailing, guest count,
 cabin category, rate, currency, packages and airfare match this watch. Use the exact Total including taxes and fees.</p>
-<form method="post" action="/record" class="fields">{self.hidden(key)}
+<form method="post" action="/record" class="fields" data-quote-form>{self.hidden(key)}
+<div class="wide screenshot" data-screenshot hidden tabindex="0">
+<label>Paste a PNG here or choose a screenshot<input type="file" accept="image/png"></label>
+<p>Crop to the exact Total in View Guest Breakdown. Price Watch discards the image after reading it.</p>
+<p data-screenshot-status role="status"></p></div>
 <label>Result<select name="result"><option value="total">Comparable total</option>
 <option value="unavailable"{" selected" if fields.get("result") == "unavailable" else ""}>Matching cabin or rate unavailable</option></select></label>
 <label>Total in {currency}<input name="total" inputmode="decimal" value="{e(fields.get('total',''), quote=True)}" placeholder="0.00"></label>

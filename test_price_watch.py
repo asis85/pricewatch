@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from wsgiref.validate import validator
 
 from app import Dashboard
+from quote_ocr import read_png, suggest_total
 from tracking import AQUA_URL, INTERVAL, Mailer, Store, amount, share_url
 
 
@@ -22,11 +23,11 @@ class PriceWatchTests(unittest.TestCase):
         self.dashboard = Dashboard(self.store, "admin", "test-password-only", self.origin)
         self.app = validator(self.dashboard)
 
-    def request(self, path="/", fields=None, authorised=True, origin=None, query=""):
+    def request(self, path="/", fields=None, authorised=True, origin=None, query="", png=None, token=None):
         headers = []
-        body = urlencode(fields or {}).encode()
+        body = png if png is not None else urlencode(fields or {}).encode()
         env = {
-            "REQUEST_METHOD": "GET" if fields is None else "POST", "SCRIPT_NAME": "",
+            "REQUEST_METHOD": "GET" if fields is None and png is None else "POST", "SCRIPT_NAME": "",
             "PATH_INFO": path, "QUERY_STRING": query, "SERVER_PROTOCOL": "HTTP/1.1",
             "SERVER_NAME": "localhost", "SERVER_PORT": "8080", "wsgi.version": (1, 0),
             "wsgi.url_scheme": "https", "wsgi.input": io.BytesIO(body), "wsgi.errors": io.StringIO(),
@@ -34,6 +35,10 @@ class PriceWatchTests(unittest.TestCase):
             "CONTENT_LENGTH": str(len(body)), "CONTENT_TYPE": "application/x-www-form-urlencoded",
             "HTTP_ORIGIN": origin or self.origin,
         }
+        if png is not None:
+            env["CONTENT_TYPE"] = "image/png"
+            env["HTTP_X_PRICEWATCH_CSRF"] = token or ""
+            env["HTTP_X_PRICEWATCH_WATCH"] = "1"
         if authorised:
             env["HTTP_AUTHORIZATION"] = "Basic " + base64.b64encode(b"admin:test-password-only").decode()
         result = self.app(env, lambda status, response_headers, *args: headers.extend([status, response_headers]))
@@ -140,6 +145,36 @@ class PriceWatchTests(unittest.TestCase):
         self.store.deliver(delivered.append, 130)
         self.assertEqual(len(delivered), 4)
         self.assertIn("USD 1,690.00", delivered[0]["body"])
+
+    def test_screenshot_total_selection(self):
+        quote = "Subtotal\n$1,788.50\nTaxes\n$210.00\nTotal\n$1,998.50"
+        self.assertEqual(suggest_total(quote, "USD"), "1998.50")
+        self.assertEqual(suggest_total("Total per stateroom: CAD $1,998.50", "CAD"), "1998.50")
+        for bad in ("Subtotal: $1,788.50", "Total: $1,999", "Total: EUR €1,998.50",
+                    "Total: $1,998.50\nTotal: $1,739.00"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                suggest_total(bad, "USD")
+        with self.assertRaises(ValueError):
+            read_png(b"bad file", "USD")
+
+    @patch("app.read_png", return_value="1998.50")
+    def test_screenshot_requires_verified_form_before_saving(self, read):
+        self.create()
+        url = "/quote-image"
+        png = b"mock PNG"
+        token = self.dashboard.csrf
+        self.assertTrue(self.request(url, png=png, token=token, authorised=False)[0].startswith("401"))
+        self.assertTrue(self.request(url, png=png)[0].startswith("403"))
+        self.assertTrue(self.request(url, png=png, token=token, origin="https://other.example")[0].startswith("403"))
+        status, _, suggested = self.request(url, png=png, token=token)
+        self.assertEqual((status, suggested), ("200 OK", "1998.50"))
+        read.assert_called_once_with(png, "USD")
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM history").fetchone()[0], 0)
+        result, _, _ = self.request("/record", {
+            "csrf": token, "watch": "1", "result": "total", "total": suggested, "confirmed": "yes",
+        })
+        self.assertEqual(result, "303 See Other")
 
     @patch("tracking.smtplib.SMTP")
     def test_smtp_tls_and_envelope(self, smtp):

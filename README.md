@@ -22,14 +22,14 @@ NCL’s [robots policy](https://www.ncl.com/robots.txt) disallows automated acce
 
 1. Sign in with your configured owner credentials. The starting Aqua watch contains the supplied link exactly, including its literal `+`. Added watches preserve the full accepted URL, including extra parameters and percent-encoding. Outer whitespace from pasting is trimmed.
 2. Click **Check now** to open the quote form for that watch, then click **Open this booking on NCL**. Continue to Offers and select **View Guest Breakdown**. Verify the sailing, guest count, exact cabin category, rate, packages, airfare and currency. For a specific booked cabin or other price-affecting choice, confirm that choice too. Use the exact **Total** for the full party including taxes, fees and port expenses. Do not enter per-person, rounded sidebar, deposit, balance-due, or starting prices.
-3. Under **Record an NCL quote or unavailable cabin**, confirm the match and save the total. If NCL explicitly shows the matching selection is unavailable, save that status with an empty amount. If the page fails or the configuration is unclear, leave the amount unrecorded. Create a separate watch when the comparison basis changes. Optional costs outside NCL’s displayed total should be treated consistently when entering a booked total.
+3. Under **Save an NCL quote or report an unavailable cabin**, type the total or paste or select a PNG (up to 5 MB), cropped to the exact Total line. The Docker service reads the uploaded screenshot with Tesseract in memory and discards it. The screenshot is sent to your Price Watch server and is not written to SQLite or an image file by the app. Check the suggested amount and currency against NCL, confirm the match, and save the total. If NCL explicitly shows the matching selection is unavailable, save that status with an empty amount. If the page fails or the configuration is unclear, leave the amount unrecorded. Create a separate watch when the comparison basis changes. Optional costs outside NCL’s displayed total should be treated consistently when entering a booked total.
 4. Enter a target and a booked total in the same currency if applicable. Booked minus quote is a price difference and does not account for any rebooking fee. Recorded totals and lowest prices are historical observations. Each watch shows the latest 30 check events and charts up to 20 recent totals. SQLite retains older data.
 5. The service records the automated-pricing limitation every four hours while running, without adding a price, altering the last known total, or alerting on a failed check. The worker polls every 30 seconds and records one catch-up status after downtime. Times are displayed in UTC.
 6. With SMTP configured, later manually verified totals trigger alerts when prices rise or fall. A quote at or below target triggers a target alert on the first comparable quote or when crossing from above. One email combines reasons per quote. The dashboard shows the latest queued email’s state. Failed sends retry with backoff and stop after six attempts. A crash after the SMTP relay accepts an email can cause a duplicate on restart.
 
 ## Local development
 
-Python 3.9+ is sufficient for the local preview and tests.
+Python 3.9+ is sufficient for the local preview and tests. Install Tesseract with English data and put it on PATH for local screenshot reading. The Docker image includes it.
 
 ```sh
 python3 -m unittest -v
@@ -69,4 +69,4 @@ Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST`, `SMTP_FROM`, and a si
 
 ## Verification
 
-The included five tests cover raw URL round-tripping, amount validation, authentication and form protections, multi-watch workflows, SQLite persistence, unavailable and blocked states, four-hour scheduling, target and price-change alerts, SMTP TLS setup and retry behavior. Tests use a temporary database and a mock relay. The live NCL quote was verified separately in the browser. Docker, browser rendering of the dashboard, real SMTP delivery and deployment were not exercised in the build environment.
+The included tests cover raw URL round-tripping, amount validation, authentication and form protections, multi-watch workflows, SQLite persistence, unavailable and blocked states, four-hour scheduling, target and price-change alerts, SMTP TLS setup and retry behavior. Tests use a temporary database and a mock relay. The live NCL quote was verified separately in the browser. Docker, browser rendering of the dashboard, real SMTP delivery and deployment were not exercised in the build environment.
