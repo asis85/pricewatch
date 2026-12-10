@@ -96,7 +96,7 @@ class Dashboard:
         if method == "GET" and path == "/":
             query = env.get("QUERY_STRING", "")
             selected = re.fullmatch(r"quote=([1-9][0-9]{0,18})", query)
-            return response("200 OK", self.render(quote_watch=int(selected[1]) if selected else None))
+            return response("200 OK", self.render(quote_watch=int(selected[1]) if selected else None, show_add=query == "add=1"))
         if method != "POST" or path not in {"/add", "/check", "/record", "/prices"}:
             return response("404 Not Found", "Page not found.", "text/plain")
         if env.get("HTTP_ORIGIN") != self.origin:
@@ -141,7 +141,7 @@ class Dashboard:
         if path == "/add":
             with self.store.connect() as db:
                 return self.store.add(db, fields["title"], fields["url"], fields["profile"], fields["currency"],
-                                      amount(fields["target"]), amount(fields["booked"]), now)
+                                      amount(fields.get("target", "")), amount(fields.get("booked", "")), now)
         watch_id = int(fields["watch"])
         if path == "/prices":
             with self.store.connect() as db:
@@ -167,7 +167,7 @@ class Dashboard:
             fields += f'<input type="hidden" name="watch" value="{watch}">'
         return fields
 
-    def render(self, error=None, fields=None, quote_watch=None):
+    def render(self, error=None, fields=None, quote_watch=None, show_add=False):
         fields = fields or {}
         with self.store.connect() as db:
             watches = db.execute("SELECT * FROM watches ORDER BY id").fetchall()
@@ -177,42 +177,44 @@ class Dashboard:
         choices = "".join(f'<option{" selected" if currency == fields.get("currency") else ""}>{currency}</option>'
                           for currency in CURRENCIES)
         alert = f'<p role="alert" class="error">{e(error)}</p>' if error else ""
+        add_open = show_add or not watches or "title" in fields
         return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Price Watch · MyVoyageBoard</title>
 <link rel="stylesheet" href="/style.css"><script defer src="/quote.js"></script></head><body>
 <header class="brand"><div class="shell"><a href="/" aria-label="MyVoyageBoard Price Watch home">
 <span class="brand-mark" aria-hidden="true">≈</span> MyVoyageBoard</a><span>PRICE WATCH</span></div></header>
 <main class="shell">
-<section class="hero"><div><h1>Price Watch</h1><p>Track comparable cruise totals, price changes and booked fares.</p></div>
-<a class="button primary" href="#add-watch">Add a watch</a></section>
-{alert}<aside class="notice"><strong>{BLOCKED}</strong><p>{BLOCK_REASON}
- <a href="https://www.ncl.com/robots.txt" target="_blank" rel="noopener noreferrer">NCL robots policy ↗</a></p></aside>
-<div class="section-title"><h2>Your watches</h2><span>{len(watches)} tracked · SMTP {"configured" if self.store.mail_enabled else "disabled"}</span></div>
+<section class="hero"><div><h1>Price Watch</h1><p>{len(watches)} {"watch" if len(watches) == 1 else "watches"} · NCL quotes</p></div>
+<a class="button primary" href="/?add=1#add-watch">Add a watch</a></section>
+{alert}<details class="notice pricing-notice"><summary>{BLOCKED}</summary><p>{BLOCK_REASON}
+ <a href="https://www.ncl.com/robots.txt" target="_blank" rel="noopener noreferrer">NCL robots policy ↗</a></p></details>
 {cards or '<p>No watches yet. Paste an NCL share link below to add one.</p>'}
-<section class="card add" id="add-watch"><h2>Add a watch</h2>
+<details class="card add" id="add-watch"{" open" if add_open else ""}><summary>Add a watch</summary>
 <form method="post" action="/add" class="fields">{self.hidden()}
 <label>Watch name<input name="title" required maxlength="100" value="{e(fields.get('title',''), quote=True)}" placeholder="Ship or itinerary"></label>
 <label>Currency<select name="currency">{choices}</select></label>
 <label class="wide">NCL share URL<input type="url" name="url" required maxlength="4000" value="{e(fields.get('url',''), quote=True)}"></label>
 <label class="wide">Comparison details<textarea name="profile" required maxlength="300"
 placeholder="Sailing date, guests, exact cabin category, rate, packages and airfare">{e(fields.get('profile',''))}</textarea></label>
-<label>Target total<input name="target" inputmode="decimal" value="{e(fields.get('target','') if 'watch' not in fields else '', quote=True)}"></label>
-<label>Booked total<input name="booked" inputmode="decimal" value="{e(fields.get('booked','') if 'watch' not in fields else '', quote=True)}"></label>
-<div class="wide"><button class="primary">Create watch</button></div></form></section>
-</main><footer class="shell">MyVoyageBoard Price Watch</footer></body></html>"""
+<div class="wide"><button class="primary">Create watch</button></div></form></details>
+</main></body></html>"""
 
     def card(self, db, watch, fields, show_quote=False):
         key, currency = watch["id"], watch["currency"]
         source = dict((key, values[0]) for key, values in parse_qs(urlsplit(watch["url"]).query).items())
-        sample = db.execute("SELECT * FROM history WHERE watch_id=? ORDER BY id DESC LIMIT 30", (key,)).fetchall()
+        observations = db.execute(
+            "SELECT * FROM history WHERE watch_id=? AND kind IN ('total','unavailable') ORDER BY id DESC LIMIT 30",
+            (key,),
+        ).fetchall()
+        checks = db.execute(
+            "SELECT * FROM history WHERE watch_id=? AND kind IN ('manual','scheduled') ORDER BY id DESC LIMIT 30",
+            (key,),
+        ).fetchall()
         quotes = db.execute(
             "SELECT * FROM history WHERE watch_id=? AND kind='total' ORDER BY id DESC LIMIT 20", (key,)
         ).fetchall()
         lowest = db.execute("SELECT MIN(amount) FROM history WHERE watch_id=?", (key,)).fetchone()[0]
-        latest_observation = db.execute(
-            "SELECT * FROM history WHERE watch_id=? AND kind IN ('total','unavailable') ORDER BY id DESC LIMIT 1",
-            (key,),
-        ).fetchone()
+        latest_observation = observations[0] if observations else None
         mail = db.execute("SELECT state FROM outbox WHERE watch_id=? ORDER BY id DESC LIMIT 1", (key,)).fetchone()
         current = quotes[0]["amount"] if quotes else None
         delta = current - quotes[1]["amount"] if len(quotes) > 1 else None
@@ -223,37 +225,37 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
             quote_status = f"{LABELS[latest_observation['kind']]} · {time_label(latest_observation['at'])}"
         if latest_observation and latest_observation["kind"] == "unavailable":
             savings = None
-        recent = (f"{time_label(sample[0]['at'])} · {LABELS[sample[0]['kind']]}" if sample else "Awaiting first check")
+        comparisons = "".join(
+            f"<div><dt>{label}</dt><dd>{money(value, currency)}</dd></div>"
+            for label, value in (("Lowest recorded", lowest if len(quotes) > 1 else None),
+                                 ("Change since last quote", delta), ("Booked minus quote", savings))
+            if value is not None
+        )
         table = "".join(
-            f"<tr><td>{time_label(row['at'])}</td><td>{LABELS[row['kind']]}"
-            f"{' · four-hour' if row['kind'] == 'scheduled' else ''}</td>"
-            f"<td>{money(row['amount'], currency)}</td></tr>" for row in sample
-        ) or '<tr><td colspan="3">No check history yet.</td></tr>'
+            f"<tr><td>{time_label(row['at'])}</td><td>{LABELS[row['kind']]}</td>"
+            f"<td>{money(row['amount'], currency)}</td></tr>" for row in observations
+        ) or '<tr><td colspan="3">No quotes recorded yet.</td></tr>'
+        check_rows = "".join(
+            f"<li>{time_label(row['at'])} · {LABELS[row['kind']]}"
+            f"{' · four-hour' if row['kind'] == 'scheduled' else ''}</li>" for row in checks
+        ) or "<li>No check activity yet.</li>"
         booked_field = e(fields.get("booked", decimal_value(booked)), quote=True)
         target_field = e(fields.get("target", decimal_value(watch["target"])), quote=True)
         return f"""<article class="card" id="watch-{key}"><div class="card-top">
-<div><p class="metadata">NCL · Package {e(source['packageId'])} · Guests {e(source['guests'])}
+<div><p class="metadata">NCL · {e(source['guests'])} {"guest" if source['guests'] == "1" else "guests"}
  · {e(source['stateroomTypeCode'])} {(' · ' + e(source['dates'])) if 'dates' in source else ''}</p>
 <h3>{e(watch['title'])}</h3><p>{e(watch['profile'])}</p></div>
 <a class="button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open on NCL ↗</a></div>
-<dl class="metrics"><div><dt>Last verified total</dt><dd>{money(current,currency)}</dd></div>
-<div><dt>Lowest recorded</dt><dd>{money(lowest,currency)}</dd></div>
-<div><dt>Price change</dt><dd>{money(delta,currency)}</dd></div>
-<div><dt>Booked minus quote</dt><dd>{money(savings,currency)}</dd></div></dl>
-<p class="metadata">{quote_status}</p>
-<div class="check-row"><a class="button primary" href="/?quote={key}#quote-{key}" data-check-ncl="{e(watch['url'], quote=True)}">Check now</a>
-<span>Last activity · {recent}<br>Next status check · {time_label(watch['next_check'])}</span></div>
+<div class="quote-overview">
+<div><p class="metadata">Last verified total</p><p class="verified-total">{money(current,currency)}</p>
+<p class="metadata">{quote_status}</p></div>
+<a class="button primary" href="/?quote={key}#quote-{key}" data-check-ncl="{e(watch['url'], quote=True)}">Check price</a>
+</div>
+{f'<dl class="metrics">{comparisons}</dl>' if comparisons else ''}
 <details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
-<summary>Save an NCL quote or report an unavailable cabin</summary>
-<p><a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open this booking on NCL ↗</a>.
-Continue to Offers and open View Guest Breakdown. Confirm the sailing, guest count,
-cabin category, rate, currency, packages and airfare match this watch. Use the exact Total including taxes and fees.</p>
+<summary>Record a quote</summary>
 <form method="post" action="/record" class="fields" data-quote-form>{self.hidden(key)}
-<div class="wide screenshot" data-screenshot hidden tabindex="0">
-<label>Paste a PNG here or choose a screenshot<input type="file" accept="image/png"></label>
-<p>Crop to the exact Total in View Guest Breakdown. Price Watch discards the image after reading it.</p>
-<button type="button" data-show-capture hidden>Screenshot instructions</button>
-<p data-screenshot-status role="status"></p></div>
+<p class="wide quote-status" data-screenshot-status role="status"></p>
 <dialog class="capture-dialog" data-capture-dialog aria-labelledby="capture-title-{key}">
 <div class="capture-heading"><h2 id="capture-title-{key}">Capture the NCL total</h2>
 <button type="button" data-close-capture aria-label="Close screenshot instructions">Close</button></div>
@@ -266,7 +268,7 @@ cabin category, rate, currency, packages and airfare match this watch. Use the e
 <button type="button" class="primary capture-button" data-capture-quote>Take screenshot</button>
 <a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open booking on NCL ↗</a>
 </div>
-<p data-capture-unavailable hidden>Window capture is unavailable in this browser. Close this popup and paste or choose a cropped PNG in the quote form.</p>
+<p data-capture-unavailable hidden>Window capture is unavailable in this browser. Close this popup and enter the exact Total in the quote form.</p>
 <p data-capture-status role="status"></p>
 <figure data-snapshot-preview hidden>
 <img alt="Snapshot selected for price reading">
@@ -281,7 +283,7 @@ cabin category, rate, currency, packages and airfare match this watch. Use the e
 <p>Verify the amount and currency against NCL before saving.</p></div>
 <label>Total in {currency}<input name="total" inputmode="decimal" value="{e(fields.get('total',''), quote=True)}" placeholder="0.00"></label>
 <label class="wide checkbox"><input type="checkbox" name="confirmed" value="yes" required>
-I reviewed the matching NCL booking and verified this result.</label><div class="wide"><button class="primary">Save quote or status</button></div>
+I verified this result against the same sailing, guests, cabin, rate, packages and currency.</label><div class="wide"><button class="primary">Save quote or status</button></div>
 </form></details>
 <details{" open" if fields else ""}><summary>Optional watch settings</summary>
 <p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
@@ -289,10 +291,13 @@ I reviewed the matching NCL booking and verified this result.</label><div class=
 <label>Target total<input name="target" inputmode="decimal" value="{target_field}"></label>
 <label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
 <div class="wide"><button>Save prices</button></div></form></details>
-<details><summary>Price and check history</summary>
+<details><summary>Quote history</summary>
 {history_chart([row['amount'] for row in quotes], currency)}
 <div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Total</th></tr></thead>
-<tbody>{table}</tbody></table></div></details></article>"""
+<tbody>{table}</tbody></table></div></details>
+<details class="check-activity"><summary>Check activity</summary>
+<p>Next status check · {time_label(watch['next_check'])}</p><ul>{check_rows}</ul>
+</details></article>"""
 
 
 def make_dashboard():
