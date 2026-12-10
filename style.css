@@ -15,3 +15,8 @@ details{border-top:1px solid var(--line);padding:.65rem 0}details:last-child{pad
 .screenshot{border:1px dashed var(--line);background:var(--foam);border-radius:.65rem;padding:.7rem}.screenshot:focus-visible{outline:3px solid #ecab47;outline-offset:3px}.screenshot p:last-child:empty{display:none}
 
 .screenshot figure{margin:.75rem 0}.screenshot figure img{display:block;width:auto;max-width:100%;max-height:24rem;border-radius:.45rem}.screenshot figcaption{margin:.4rem 0;color:var(--muted)}
+
+.capture-dialog{width:min(37rem,calc(100% - 2rem));max-height:calc(100% - 2rem);overflow:auto;border:1px solid var(--line);border-radius:1rem;background:var(--paper);color:var(--ink);padding:clamp(1rem,4vw,1.75rem)}
+.capture-dialog::backdrop{background:#082e3d99}.capture-heading,.capture-actions{display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap}.capture-heading h2{margin:0}.capture-dialog ol{padding-left:1.3rem;margin:1.1rem 0}.capture-dialog li+li{margin-top:.55rem}.capture-button{font-size:1.1rem;padding:.75rem 1.15rem}
+.capture-dialog figure{margin:1rem 0 0}.capture-dialog img{display:block;max-width:100%;max-height:18rem;border-radius:.45rem}.capture-dialog figcaption{margin:.45rem 0;color:var(--muted)}.capture-dialog [role=status]:empty{display:none}
+.quote-review{background:var(--foam);padding:.75rem 1rem;border-radius:.65rem}.quote-review strong{display:block;color:var(--sea);font-size:1.5rem}.quote-review p{margin:0}.quote-review span{font-size:.8rem;font-weight:700}

@@ -252,23 +252,38 @@ cabin category, rate, currency, packages and airfare match this watch. Use the e
 <div class="wide screenshot" data-screenshot hidden tabindex="0">
 <label>Paste a PNG here or choose a screenshot<input type="file" accept="image/png"></label>
 <p>Crop to the exact Total in View Guest Breakdown. Price Watch discards the image after reading it.</p>
-<div data-snapshot-tools hidden>
-<p>Open the booking in its own window and bring up View Guest Breakdown. When prompted, share only the NCL window or tab.</p>
-<button type="button" data-capture-quote>Take snapshot</button>
+<button type="button" data-show-capture hidden>Screenshot instructions</button>
+<p data-screenshot-status role="status"></p></div>
+<dialog class="capture-dialog" data-capture-dialog aria-labelledby="capture-title-{key}">
+<div class="capture-heading"><h2 id="capture-title-{key}">Capture the NCL total</h2>
+<button type="button" data-close-capture aria-label="Close screenshot instructions">Close</button></div>
+<ol>
+<li>In the NCL window, click <strong>Continue</strong> and open <strong>View Guest Breakdown</strong> or the checkout <strong>Price Summary</strong>.</li>
+<li>Return here and take a screenshot. In the sharing picker, select the NCL window or tab showing the exact <strong>Total</strong>.</li>
+<li>Review the image, click <strong>Read total</strong>, then confirm the suggested quote before saving.</li>
+</ol>
+<div class="capture-actions">
+<button type="button" class="primary capture-button" data-capture-quote>Take screenshot</button>
+<a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open booking on NCL ↗</a>
+</div>
+<p data-capture-unavailable hidden>Window capture is unavailable in this browser. Close this popup and paste or choose a cropped PNG in the quote form.</p>
+<p data-capture-status role="status"></p>
 <figure data-snapshot-preview hidden>
 <img alt="Snapshot selected for price reading">
 <figcaption>Review the image before sending it to your Price Watch server.</figcaption>
 <button type="button" data-read-snapshot>Read total</button>
 <button type="button" data-discard-snapshot>Discard snapshot</button>
-</figure></div>
-<p data-screenshot-status role="status"></p></div>
+</figure></dialog>
 <label>Result<select name="result"><option value="total">Comparable total</option>
 <option value="unavailable"{" selected" if fields.get("result") == "unavailable" else ""}>Matching cabin or rate unavailable</option></select></label>
+<div class="wide quote-review" data-quote-review data-quote-currency="{currency}" hidden>
+<span>Suggested total</span><strong data-suggested-total></strong>
+<p>Verify the amount and currency against NCL before saving.</p></div>
 <label>Total in {currency}<input name="total" inputmode="decimal" value="{e(fields.get('total',''), quote=True)}" placeholder="0.00"></label>
 <label class="wide checkbox"><input type="checkbox" name="confirmed" value="yes" required>
 I reviewed the matching NCL booking and verified this result.</label><div class="wide"><button class="primary">Save quote or status</button></div>
 </form></details>
-<details{" open" if fields else ""}><summary>Target, booked price and alerts</summary>
+<details{" open" if fields else ""}><summary>Optional watch settings</summary>
 <p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
 <form method="post" action="/prices" class="fields">{self.hidden(key)}
 <label>Target total<input name="target" inputmode="decimal" value="{target_field}"></label>

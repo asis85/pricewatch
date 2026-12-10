@@ -2,6 +2,12 @@ for (const link of document.querySelectorAll("[data-check-ncl]")) {
   link.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     window.open(link.dataset.checkNcl, "_blank", "popup,width=1100,height=850,noopener,noreferrer");
+    const quote = link.closest("article")?.querySelector("[data-quote-form]");
+    const dialog = quote?.querySelector("[data-capture-dialog]");
+    if (!dialog?.showModal) return;
+    event.preventDefault();
+    quote.closest("details").open = true;
+    if (!dialog.open) dialog.showModal();
   });
 }
 
@@ -50,58 +56,81 @@ for (const form of document.querySelectorAll("[data-quote-form]")) {
   const fileInput = screenshot.querySelector("input");
   screenshot.hidden = false;
 
-  if (navigator.mediaDevices?.getDisplayMedia) {
-    const tools = screenshot.querySelector("[data-snapshot-tools]");
-    const preview = tools.querySelector("[data-snapshot-preview]");
-    const image = preview.querySelector("img");
-    const capture = tools.querySelector("[data-capture-quote]");
-    let snapshot;
-    tools.hidden = false;
+  const dialog = form.querySelector("[data-capture-dialog]");
+  const showCapture = screenshot.querySelector("[data-show-capture]");
+  const captureStatus = dialog.querySelector("[data-capture-status]");
+  const preview = dialog.querySelector("[data-snapshot-preview]");
+  const image = preview.querySelector("img");
+  const capture = dialog.querySelector("[data-capture-quote]");
+  const review = form.querySelector("[data-quote-review]");
+  let snapshot;
 
-    function discardSnapshot() {
-      if (image.hasAttribute("src")) URL.revokeObjectURL(image.src);
-      image.removeAttribute("src");
-      preview.hidden = true;
-      snapshot = null;
-    }
-
-    capture.addEventListener("click", async () => {
-      discardSnapshot();
-      capture.disabled = true;
-      status.textContent = "Select the NCL tab or window in your browser’s sharing picker.";
-      try {
-        snapshot = await captureFrame();
-        image.src = URL.createObjectURL(snapshot);
-        preview.hidden = false;
-        status.textContent = "Snapshot ready. Review it before clicking Read total.";
-      } catch (error) {
-        status.textContent = error instanceof DOMException
-          ? "Screen sharing was unavailable or canceled. Paste or choose a PNG below."
-          : error.message;
-      } finally {
-        capture.disabled = false;
-      }
-    });
-
-    preview.querySelector("[data-read-snapshot]").addEventListener("click", async () => {
-      const png = snapshot;
-      discardSnapshot();
-      await readScreenshot(png);
-    });
-    preview.querySelector("[data-discard-snapshot]").addEventListener("click", () => {
-      discardSnapshot();
-      status.textContent = "Snapshot discarded.";
-    });
+  function setStatus(message) {
+    (dialog.open ? captureStatus : status).textContent = message;
   }
+
+  function discardSnapshot() {
+    if (image.hasAttribute("src")) URL.revokeObjectURL(image.src);
+    image.removeAttribute("src");
+    preview.hidden = true;
+    snapshot = null;
+  }
+
+  if (dialog.showModal) {
+    showCapture.hidden = false;
+    showCapture.addEventListener("click", () => dialog.showModal());
+  }
+  dialog.querySelector("[data-close-capture]").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => {
+    discardSnapshot();
+    captureStatus.textContent = "";
+  });
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    capture.disabled = true;
+    dialog.querySelector("[data-capture-unavailable]").hidden = false;
+  }
+
+  capture.addEventListener("click", async () => {
+    discardSnapshot();
+    capture.disabled = true;
+    setStatus("Select the NCL tab or window in your browser’s sharing picker.");
+    try {
+      const png = await captureFrame();
+      if (!dialog.open) return;
+      snapshot = png;
+      image.src = URL.createObjectURL(snapshot);
+      preview.hidden = false;
+      setStatus("Snapshot ready. Review it before clicking Read total.");
+    } catch (error) {
+      if (!dialog.open) return;
+      setStatus(error instanceof DOMException
+        ? "Screen sharing was unavailable or canceled. Close this popup to paste or choose a PNG."
+        : error.message);
+    } finally {
+      capture.disabled = false;
+    }
+  });
+
+  preview.querySelector("[data-read-snapshot]").addEventListener("click", async () => {
+    const png = snapshot;
+    discardSnapshot();
+    await readScreenshot(png);
+  });
+  preview.querySelector("[data-discard-snapshot]").addEventListener("click", () => {
+    discardSnapshot();
+    setStatus("Snapshot discarded.");
+  });
+  form.elements.total.addEventListener("input", () => { review.hidden = true; });
+  form.elements.result.addEventListener("change", () => { review.hidden = true; });
 
   async function readScreenshot(file) {
     if (!file || screenshot.dataset.busy) return;
     if (file.type !== "image/png" || file.size > 5 * 1024 * 1024) {
-      status.textContent = "Choose a PNG screenshot up to 5 MB.";
+      setStatus("Choose a PNG screenshot up to 5 MB.");
       return;
     }
     screenshot.dataset.busy = "1";
-    status.textContent = "Reading the screenshot…";
+    setStatus("Reading the screenshot…");
     try {
       const response = await fetch("/quote-image", {
         method: "POST",
@@ -115,20 +144,26 @@ for (const form of document.querySelectorAll("[data-quote-form]")) {
       });
       const message = await response.text();
       if (!response.ok) {
-        status.textContent = message;
+        setStatus(message);
         return;
       }
       if (!/^\d{1,8}\.\d{2}$/.test(message)) {
-        status.textContent = "Could not read a usable total. Enter the total below.";
+        setStatus("Could not read a usable total. You can enter the exact amount in the quote form.");
         return;
       }
       form.elements.result.value = "total";
       form.elements.total.value = message;
       form.elements.confirmed.checked = false;
-      status.textContent = "Suggested total filled in. Verify the amount and currency against NCL before saving.";
+      if (dialog.open) dialog.close();
+      status.textContent = "";
+      review.querySelector("[data-suggested-total]").textContent = new Intl.NumberFormat(undefined, {
+        style: "currency", currency: form.querySelector("[data-quote-currency]").dataset.quoteCurrency,
+        currencyDisplay: "code",
+      }).format(Number(message));
+      review.hidden = false;
       form.elements.total.focus();
     } catch {
-      status.textContent = "Screenshot reading was interrupted. Try again or type the total.";
+      setStatus("Screenshot reading was interrupted. Try again or type the total.");
     } finally {
       delete screenshot.dataset.busy;
       fileInput.value = "";

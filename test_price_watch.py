@@ -85,7 +85,10 @@ class PriceWatchTests(unittest.TestCase):
         self.assertNotIn('id="quote-1" open', quote_view)
         self.assertIn('Open this booking on NCL', quote_view)
         self.assertIn(f'data-check-ncl="{AQUA_URL.replace("&", "&amp;")}&amp;extra=foo%2Bbar', quote_view)
-        self.assertIn('data-capture-quote', quote_view)
+        self.assertIn('data-capture-quote>Take screenshot', quote_view)
+        self.assertIn('data-capture-dialog aria-labelledby="capture-title-2"', quote_view)
+        self.assertIn('data-quote-review data-quote-currency="USD"', quote_view)
+        self.assertIn('Optional watch settings', quote_view)
         self.assertIn('data-read-snapshot', quote_view)
         self.assertIn("img-src 'self' blob:", self.request()[1]["Content-Security-Policy"])
         with self.store.connect() as db:
