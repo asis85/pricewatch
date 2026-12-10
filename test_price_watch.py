@@ -1,6 +1,7 @@
 import base64
 import io
 import smtplib
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -160,6 +161,24 @@ class PriceWatchTests(unittest.TestCase):
                 suggest_total(bad, "USD")
         with self.assertRaises(ValueError):
             read_png(b"bad file", "USD")
+
+    @patch("quote_ocr.crop_price_summary", return_value=b"sidebar")
+    @patch("quote_ocr.recognize")
+    def test_checkout_screenshot_retries_price_summary(self, recognize, crop):
+        header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 2186, 1962)
+        screenshot = header + bytes(9)
+        recognize.side_effect = ["Guest Information Total $1,998.50",
+                                 "Price Summary\nSubtotal $1,788.50\nTotal $1,998.50"]
+        self.assertEqual(read_png(screenshot, "USD"), "1998.50")
+        crop.assert_called_once_with(screenshot, 2186, 1962)
+        self.assertEqual(recognize.call_args.args, (b"sidebar", 6))
+
+        recognize.reset_mock(side_effect=True)
+        crop.reset_mock()
+        recognize.return_value = "Total $1,998.50\nTotal $1,739.00"
+        with self.assertRaises(ValueError):
+            read_png(screenshot, "USD")
+        crop.assert_not_called()
 
     @patch("app.read_png", return_value="1998.50")
     def test_screenshot_requires_verified_form_before_saving(self, read):

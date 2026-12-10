@@ -4,7 +4,7 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir 'waitress==3.0.2' \
+    && pip install --no-cache-dir 'waitress==3.0.2' 'Pillow==12.1.1' \
     && groupadd --gid 10001 pricewatch \
     && useradd --uid 10001 --gid 10001 --no-create-home pricewatch \
     && install -d -o 10001 -g 10001 /data

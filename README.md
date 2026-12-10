@@ -31,7 +31,7 @@ NCL’s [robots policy](https://www.ncl.com/robots.txt) disallows automated acce
 
 ## Local development
 
-Python 3.9+ is sufficient for the local preview and tests. Install Tesseract with English data and put it on PATH for local screenshot reading. The Docker image includes it.
+Python 3.9+ is sufficient for the local preview and tests. Install Tesseract with English data and put it on PATH for local screenshot reading. Pillow enables the checkout Price Summary crop fallback. The Docker image includes it.
 
 ```sh
 python3 -m unittest -v
