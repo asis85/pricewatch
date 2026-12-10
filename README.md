@@ -1,0 +1,72 @@
+# MyVoyageBoard Price Watch
+
+A private, standalone Sea Theme dashboard for `https://pricewatch.myvoyageboard.net`. It has one owner account, a persistent SQLite database, and its own Docker service and volume. It needs no access to `myvoyageboard.com`.
+
+## NCL verification · December 10, 2026
+
+The supplied share link opened NCL’s Vacation Builder for Norwegian Aqua, November 21–28, 2027. It selected Solo Inside for one guest and Early Advantage. The stateroom page showed a **USD 1,739 per-person starting fare**. After **Continue** to Offers, NCL picked cabin 14195 and the sidebar showed a rounded **USD 1,999 per stateroom**. **View Guest Breakdown** displayed the exact **USD 1,998.50 Total**.
+
+| Breakdown item | USD |
+| --- | ---: |
+| Early Advantage fare after the displayed promotion | 1,529.00 |
+| Free at Sea unlimited open bar package gratuities | 199.50 |
+| Free at Sea specialty dining package gratuities | 60.00 |
+| Government taxes, fees and port expenses | 210.00 |
+| **Guest Breakdown total** | **1,998.50** |
+
+This was a point-in-time, pre-booking quote for one guest with no airfare. The browser added cabin, priced category, rate, and promotion parameters after Continue. The original share link is stored unchanged and preloaded as a watch. Its comparison details describe what was actually observed. Price history starts empty so the old quote is never presented as a fresh result. You can record a fresh observation after reviewing the same booking configuration.
+
+NCL’s [robots policy](https://www.ncl.com/robots.txt) disallows automated access to `/vacation-builder/` for the wildcard user agent. The app makes zero NCL requests. A successful interactive browser lookup establishes what to read manually, and does not establish permission or reliability for unattended extraction. There are no proxy, CAPTCHA, login or private-endpoint workarounds.
+
+## Use the dashboard
+
+1. Sign in with your configured owner credentials. The starting Aqua watch contains the supplied link exactly, including its literal `+`. Added watches preserve the full accepted URL, including extra parameters and percent-encoding. Outer whitespace from pasting is trimmed.
+2. Open the watch’s NCL link. Continue to Offers and select **View Guest Breakdown**. Verify the sailing, guest count, exact cabin category, rate, packages, airfare and currency. For a specific booked cabin or other price-affecting choice, confirm that choice too. Use the exact **Total** for the full party including taxes, fees and port expenses. Do not enter per-person, rounded sidebar, deposit, balance-due, or starting prices.
+3. Under **Record an NCL quote or unavailable cabin**, confirm the match and save the total. If NCL explicitly shows the matching selection is unavailable, save that status with an empty amount. If the page fails or the configuration is unclear, leave the amount unrecorded. Create a separate watch when the comparison basis changes. Optional costs outside NCL’s displayed total should be treated consistently when entering a booked total.
+4. Enter a target and a booked total in the same currency if applicable. Booked minus quote is a price difference and does not account for any rebooking fee. Recorded totals and lowest prices are historical observations. Each watch shows the latest 30 check events and charts up to 20 recent totals. SQLite retains older data.
+5. **Check now** records the automated-pricing limitation immediately. The service records the same status every four hours while running, without adding a price, altering the last known total, or alerting on a failed check. The worker polls every 30 seconds and records one catch-up status after downtime. Times are displayed in UTC.
+6. With SMTP configured, later manually verified totals trigger alerts when prices rise or fall. A quote at or below target triggers a target alert on the first comparable quote or when crossing from above. One email combines reasons per quote. The dashboard shows the latest queued email’s state. Failed sends retry with backoff and stop after six attempts. A crash after the SMTP relay accepts an email can cause a duplicate on restart.
+
+## Local development
+
+Python 3.9+ is sufficient for the local preview and tests.
+
+```sh
+python3 -m unittest -v
+read -rs 'PRICEWATCH_DEV_PASSWORD?Enter a temporary password (16+ characters): '
+ADMIN_PASSWORD="$PRICEWATCH_DEV_PASSWORD" python3 app.py
+```
+
+The password prompt above uses zsh. Open [localhost on port 8080](http://127.0.0.1:8080). The default username is `admin`. Preview binds only to loopback and uses `data/price-watch.sqlite3`. Set `SEED_AQUA=0` to start with an empty database. For production, use the Docker image’s Waitress server.
+
+## Docker Compose
+
+1. Extract the source directory and run `cp .env.example .env`. Set a unique, strong `ADMIN_PASSWORD` with at least 16 characters. Set `PUBLIC_ORIGIN` to the exact public HTTPS origin, with no trailing slash. If Docker Compose interprets special characters in your password, use single-quoted values in `.env` or generate a URL-safe random password.
+2. For a loopback-only container smoke test, set `PUBLIC_ORIGIN=http://127.0.0.1:8080` and add a temporary `compose.override.yaml`:
+
+   ```yaml
+   services:
+     pricewatch:
+       ports:
+         - "127.0.0.1:8080:8080"
+   ```
+
+3. Run `docker compose config --quiet`, then `docker compose up -d --build`. Check `docker compose ps` and open the dashboard. `/healthz` returns `ok` when the database can be queried.
+4. For production, route HTTPS from your reverse proxy to container port **8080**. Remove the loopback override and restore the HTTPS `PUBLIC_ORIGIN`. Serve via TLS because the owner account uses HTTP Basic authentication. Close the browser session to clear cached credentials. Keep one replica so one process owns SMTP delivery. SQLite is mounted at `/data` in the named volume `pricewatch_data`.
+
+## Dokploy
+
+1. Create a Docker Compose service in a standalone project, backed by a private repository containing this directory. Use `compose.yaml` at the repository root.
+2. Enter the variables from `.env.example` in Dokploy’s environment settings. Supply the admin password and optional SMTP secrets there. Keep any real `.env` out of Git.
+3. Point the DNS record for `pricewatch.myvoyageboard.net` at the Dokploy ingress. In the service’s Domains tab add the hostname, select service **pricewatch**, set container port **8080**, and enable HTTPS with Let’s Encrypt. Deploy, confirm container health, and verify the dashboard issues an authentication challenge over HTTPS.
+4. Keep the deployment at one replica and configure backups of the named volume. For a consistent file backup, stop the service during the snapshot or use SQLite’s online backup interface. Avoid `docker compose down -v` unless you intend to remove all watch history.
+
+See the official [Compose guide](https://docs.dokploy.com/docs/core/docker-compose), [domain setup](https://docs.dokploy.com/docs/core/docker-compose/domains), and [volume backup guide](https://docs.dokploy.com/docs/core/volume-backups).
+
+### SMTP settings
+
+Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST`, `SMTP_FROM`, and a single `SMTP_TO` address to enable it. Set `SMTP_USER` and `SMTP_PASSWORD` if the relay requires authentication. `SMTP_TLS=starttls` defaults to port 587. `SMTP_TLS=ssl` defaults to port 465. Use `SMTP_PORT` for a relay’s alternate port. TLS certificates are verified. A disposable test watch can verify delivery with two manually entered test totals after deployment.
+
+## Verification
+
+The included five tests cover raw URL round-tripping, amount validation, authentication and form protections, multi-watch workflows, SQLite persistence, unavailable and blocked states, four-hour scheduling, target and price-change alerts, SMTP TLS setup and retry behavior. Tests use a temporary database and a mock relay. The live NCL quote was verified separately in the browser. Docker, browser rendering of the dashboard, real SMTP delivery and deployment were not exercised in the build environment.

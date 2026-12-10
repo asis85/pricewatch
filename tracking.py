@@ -1,0 +1,197 @@
+"""Watch storage, check scheduling and SMTP delivery."""
+import os
+import re
+import smtplib
+import sqlite3
+import ssl
+import time
+from contextlib import contextmanager
+from email.message import EmailMessage
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+INTERVAL = 4 * 60 * 60
+BLOCKED = "Automated pricing unavailable"
+BLOCK_REASON = "NCL’s robots policy disallows automated access to the Vacation Builder. Review the booking in your browser."
+AQUA_URL = "https://www.ncl.com/vacation-builder/planning/stateroom?itineraryCode=AQUA7PCVNPIFMHGECCZMPCV&packageId=25332018&guests=1&stateroomTypeCode=INSIDE&stateroomCode=AQUA.INSIDE-IT-SOLO+INSIDE.R2-2023&gateway=NONE&dates=Nov-2027"
+AQUA_PROFILE = ("Norwegian Aqua · Nov 21–28, 2027 · 1 guest · Solo Inside · Early Advantage · "
+                "Free at Sea open bar and 3-meal dining selected · No air")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS watches (
+ id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, profile TEXT NOT NULL,
+ currency TEXT NOT NULL, target INTEGER, booked INTEGER, next_check INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history (
+ id INTEGER PRIMARY KEY, watch_id INTEGER NOT NULL REFERENCES watches(id),
+ at INTEGER NOT NULL, kind TEXT NOT NULL, amount INTEGER
+);
+CREATE INDEX IF NOT EXISTS watch_history ON history(watch_id, id DESC);
+CREATE TABLE IF NOT EXISTS outbox (
+ id INTEGER PRIMARY KEY, watch_id INTEGER NOT NULL REFERENCES watches(id),
+ subject TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+ attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL, sent_at INTEGER
+);
+"""
+
+
+def share_url(value):
+    value = value.strip()
+    if len(value) > 4000 or any(ord(c) <= 32 or ord(c) == 127 for c in value) or "\\" in value:
+        raise ValueError("Enter a valid NCL share URL.")
+    url = urlsplit(value)
+    if (url.scheme != "https" or url.netloc.lower() != "www.ncl.com"
+            or url.path != "/vacation-builder/planning/stateroom"):
+        raise ValueError("Use an HTTPS NCL Vacation Builder stateroom link.")
+    params = parse_qs(url.query, keep_blank_values=True, max_num_fields=100)
+    for key in ("itineraryCode", "packageId", "guests", "stateroomTypeCode"):
+        if len(params.get(key, [])) != 1 or not params[key][0]:
+            raise ValueError(f"The share link needs exactly one {key} value.")
+    if not re.fullmatch(r"[1-9][0-9]*", params["guests"][0]):
+        raise ValueError("The link needs a valid guest count.")
+    return value
+
+
+def amount(value, required=False):
+    value = value.strip()
+    if not value and not required:
+        return None
+    if not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,2})?", value):
+        raise ValueError("Enter a positive amount with up to two decimal places.")
+    whole, _, fraction = value.partition(".")
+    cents = int(whole) * 100 + int(fraction.ljust(2, "0"))
+    if not cents:
+        raise ValueError("Enter a positive amount.")
+    return cents
+
+
+def money(cents, currency):
+    return "—" if cents is None else f"{currency} {cents / 100:,.2f}"
+
+
+class Store:
+    def __init__(self, path, mail_enabled=False, seed=True):
+        self.path = Path(path)
+        self.mail_enabled = mail_enabled
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+            if seed and not db.execute("SELECT 1 FROM watches LIMIT 1").fetchone():
+                self.add(db, "Norwegian Aqua", AQUA_URL, AQUA_PROFILE, "USD", None, None, int(time.time()))
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def add(self, db, title, url, profile, currency, target, booked, now):
+        if not title.strip() or len(title) > 100 or not profile.strip() or len(profile) > 300:
+            raise ValueError("Enter a name and comparison details within the field limits.")
+        if currency not in {"USD", "CAD", "EUR", "GBP", "AUD", "NZD"}:
+            raise ValueError("Choose a supported currency.")
+        result = db.execute(
+            "INSERT INTO watches(title,url,profile,currency,target,booked,next_check) VALUES(?,?,?,?,?,?,?)",
+            (title.strip(), share_url(url), profile.strip(), currency, target, booked, now + INTERVAL),
+        )
+        return result.lastrowid
+
+    def scheduled(self, now):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            due = db.execute("SELECT id FROM watches WHERE next_check<=?", (now,)).fetchall()
+            db.executemany("INSERT INTO history(watch_id,at,kind) VALUES(?,?,'scheduled')",
+                           [(row["id"], now) for row in due])
+            db.execute("UPDATE watches SET next_check=? WHERE next_check<=?", (now + INTERVAL, now))
+
+    def record(self, watch_id, kind, cents, now):
+        if kind not in {"total", "unavailable", "manual"} or (
+            kind == "total" and (type(cents) is not int or cents <= 0)
+        ) or (kind != "total" and cents is not None):
+            raise ValueError("Invalid check result.")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            watch = db.execute("SELECT * FROM watches WHERE id=?", (watch_id,)).fetchone()
+            if watch is None:
+                raise ValueError("Watch not found.")
+            previous = db.execute(
+                "SELECT amount FROM history WHERE watch_id=? AND kind='total' ORDER BY id DESC LIMIT 1",
+                (watch_id,),
+            ).fetchone()
+            db.execute("INSERT INTO history(watch_id,at,kind,amount) VALUES(?,?,?,?)",
+                       (watch_id, now, kind, cents))
+            if kind != "total" or not self.mail_enabled:
+                return
+            old = previous["amount"] if previous else None
+            target = watch["target"]
+            reasons = []
+            if old is not None and cents != old:
+                reasons.append("Price dropped" if cents < old else "Price increased")
+            if target is not None and cents <= target and (old is None or old > target):
+                reasons.append("Target reached")
+            if reasons:
+                currency = watch["currency"]
+                body = (f"{watch['title']}\n{watch['profile']}\n"
+                        f"Manually verified total: {money(cents, currency)}\n"
+                        f"Previous: {money(old, currency)}\nTarget: {money(target, currency)}\n"
+                        f"Booked: {money(watch['booked'], currency)}\n\n{watch['url']}\n")
+                db.execute("INSERT INTO outbox(watch_id,subject,body,retry_at) VALUES(?,?,?,?)",
+                           (watch_id, "Price Watch | " + " · ".join(reasons), body, now))
+
+    def deliver(self, send, now):
+        # One scheduler process per deployment. A relay acknowledgement can precede a crash.
+        with self.connect() as db:
+            pending = db.execute(
+                "SELECT * FROM outbox WHERE state='pending' AND retry_at<=? ORDER BY id LIMIT 10", (now,)
+            ).fetchall()
+        for row in pending:
+            try:
+                send(row)
+            except (OSError, smtplib.SMTPException):
+                attempts = row["attempts"] + 1
+                with self.connect() as db:
+                    db.execute("UPDATE outbox SET attempts=?,retry_at=?,state=? WHERE id=?",
+                               (attempts, now + min(3600, 60 * 2 ** attempts),
+                                "failed" if attempts >= 6 else "pending", row["id"]))
+            else:
+                with self.connect() as db:
+                    db.execute("UPDATE outbox SET state='sent',sent_at=? WHERE id=?", (now, row["id"]))
+
+
+class Mailer:
+    def __init__(self):
+        self.host = os.getenv("SMTP_HOST", "")
+        self.sender = os.getenv("SMTP_FROM", "")
+        self.recipient = os.getenv("SMTP_TO", "")
+        self.user = os.getenv("SMTP_USER", "")
+        self.password = os.getenv("SMTP_PASSWORD", "")
+        self.mode = os.getenv("SMTP_TLS", "starttls")
+        self.port = int(os.getenv("SMTP_PORT") or (465 if self.mode == "ssl" else 587))
+        if self.host and (not self.sender or not self.recipient or self.mode not in {"starttls", "ssl"}
+                          or bool(self.user) != bool(self.password)
+                          or any("\n" in x or "\r" in x for x in (self.sender, self.recipient))):
+            raise ValueError("Check SMTP_FROM, SMTP_TO, SMTP_TLS and relay credentials.")
+
+    def send(self, row):
+        message = EmailMessage()
+        message["Subject"] = row["subject"]
+        message["From"] = self.sender
+        message["To"] = self.recipient
+        message.set_content(row["body"])
+        context = ssl.create_default_context()
+        if self.mode == "ssl":
+            client = smtplib.SMTP_SSL(self.host, self.port, timeout=15, context=context)
+        else:
+            client = smtplib.SMTP(self.host, self.port, timeout=15)
+        with client:
+            if self.mode == "starttls":
+                client.starttls(context=context)
+            if self.user:
+                client.login(self.user, self.password)
+            client.send_message(message, from_addr=self.sender, to_addrs=[self.recipient])
