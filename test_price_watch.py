@@ -22,12 +22,12 @@ class PriceWatchTests(unittest.TestCase):
         self.dashboard = Dashboard(self.store, "admin", "test-password-only", self.origin)
         self.app = validator(self.dashboard)
 
-    def request(self, path="/", fields=None, authorised=True, origin=None):
+    def request(self, path="/", fields=None, authorised=True, origin=None, query=""):
         headers = []
         body = urlencode(fields or {}).encode()
         env = {
             "REQUEST_METHOD": "GET" if fields is None else "POST", "SCRIPT_NAME": "",
-            "PATH_INFO": path, "QUERY_STRING": "", "SERVER_PROTOCOL": "HTTP/1.1",
+            "PATH_INFO": path, "QUERY_STRING": query, "SERVER_PROTOCOL": "HTTP/1.1",
             "SERVER_NAME": "localhost", "SERVER_PORT": "8080", "wsgi.version": (1, 0),
             "wsgi.url_scheme": "https", "wsgi.input": io.BytesIO(body), "wsgi.errors": io.StringIO(),
             "wsgi.multithread": False, "wsgi.multiprocess": False, "wsgi.run_once": False,
@@ -74,6 +74,12 @@ class PriceWatchTests(unittest.TestCase):
         self.assertEqual(status, "303 See Other")
         self.assertEqual(headers["Location"], "/#watch-1")
         self.assertEqual(self.create("Second voyage")[1]["Location"], "/#watch-2")
+        quote_view = self.request(query="quote=2")[2]
+        self.assertIn('id="quote-2" open', quote_view)
+        self.assertNotIn('id="quote-1" open', quote_view)
+        self.assertIn('Open this booking on NCL', quote_view)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM history").fetchone()[0], 0)
         base = {"csrf": self.dashboard.csrf, "watch": "1"}
         self.assertEqual(self.request("/check", base)[0], "303 See Other")
         self.assertIn("Awaiting first manual quote", self.request()[2])

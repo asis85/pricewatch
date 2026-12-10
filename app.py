@@ -87,7 +87,9 @@ class Dashboard:
         if method == "GET" and path == "/style.css":
             return response("200 OK", CSS, "text/css; charset=utf-8")
         if method == "GET" and path == "/":
-            return response("200 OK", self.render())
+            query = env.get("QUERY_STRING", "")
+            selected = re.fullmatch(r"quote=([1-9][0-9]{0,18})", query)
+            return response("200 OK", self.render(quote_watch=int(selected[1]) if selected else None))
         if method != "POST" or path not in {"/add", "/check", "/record", "/prices"}:
             return response("404 Not Found", "Page not found.", "text/plain")
         if env.get("HTTP_ORIGIN") != self.origin:
@@ -137,11 +139,12 @@ class Dashboard:
             fields += f'<input type="hidden" name="watch" value="{watch}">'
         return fields
 
-    def render(self, error=None, fields=None):
+    def render(self, error=None, fields=None, quote_watch=None):
         fields = fields or {}
         with self.store.connect() as db:
             watches = db.execute("SELECT * FROM watches ORDER BY id").fetchall()
-            cards = "".join(self.card(db, watch, fields if fields.get("watch") == str(watch["id"]) else {})
+            cards = "".join(self.card(db, watch, fields if fields.get("watch") == str(watch["id"]) else {},
+                                      show_quote=watch["id"] == quote_watch)
                             for watch in watches)
         choices = "".join(f'<option{" selected" if currency == fields.get("currency") else ""}>{currency}</option>'
                           for currency in CURRENCIES)
@@ -170,7 +173,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div class="wide"><button class="primary">Create watch</button></div></form></section>
 </main><footer class="shell">MyVoyageBoard Price Watch</footer></body></html>"""
 
-    def card(self, db, watch, fields):
+    def card(self, db, watch, fields, show_quote=False):
         key, currency = watch["id"], watch["currency"]
         source = dict((key, values[0]) for key, values in parse_qs(urlsplit(watch["url"]).query).items())
         sample = db.execute("SELECT * FROM history WHERE watch_id=? ORDER BY id DESC LIMIT 30", (key,)).fetchall()
@@ -210,17 +213,19 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div><dt>Price change</dt><dd>{money(delta,currency)}</dd></div>
 <div><dt>Booked minus quote</dt><dd>{money(savings,currency)}</dd></div></dl>
 <p class="metadata">{quote_status}</p>
-<div class="check-row"><form method="post" action="/check">{self.hidden(key)}<button>Check now</button></form>
+<div class="check-row"><a class="button primary" href="/?quote={key}#quote-{key}">Check now</a>
 <span>Last activity · {recent}<br>Next status check · {time_label(watch['next_check'])}</span></div>
-<details{" open" if "result" in fields else ""}><summary>Record an NCL quote or unavailable cabin</summary>
-<p>Open the NCL link, continue to Offers, and open View Guest Breakdown. Confirm the sailing, guest count,
+<details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
+<summary>Save an NCL quote or report an unavailable cabin</summary>
+<p><a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open this booking on NCL ↗</a>.
+Continue to Offers and open View Guest Breakdown. Confirm the sailing, guest count,
 cabin category, rate, currency, packages and airfare match this watch. Use the exact Total including taxes and fees.</p>
 <form method="post" action="/record" class="fields">{self.hidden(key)}
 <label>Result<select name="result"><option value="total">Comparable total</option>
 <option value="unavailable"{" selected" if fields.get("result") == "unavailable" else ""}>Matching cabin or rate unavailable</option></select></label>
 <label>Total in {currency}<input name="total" inputmode="decimal" value="{e(fields.get('total',''), quote=True)}" placeholder="0.00"></label>
 <label class="wide checkbox"><input type="checkbox" name="confirmed" value="yes" required>
-I reviewed the matching NCL booking and verified this result.</label><div class="wide"><button class="primary">Save result</button></div>
+I reviewed the matching NCL booking and verified this result.</label><div class="wide"><button class="primary">Save quote or status</button></div>
 </form></details>
 <details{" open" if fields else ""}><summary>Target, booked price and alerts</summary>
 <p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
