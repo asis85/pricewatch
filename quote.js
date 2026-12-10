@@ -1,8 +1,7 @@
-for (const link of document.querySelectorAll("[data-ncl-window]")) {
+for (const link of document.querySelectorAll("[data-check-ncl]")) {
   link.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    window.open(link.href, "_blank", "popup,width=1100,height=850,noopener,noreferrer");
+    window.open(link.dataset.checkNcl, "_blank", "popup,width=1100,height=850,noopener,noreferrer");
   });
 }
 

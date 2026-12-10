@@ -235,17 +235,17 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div><p class="metadata">NCL · Package {e(source['packageId'])} · Guests {e(source['guests'])}
  · {e(source['stateroomTypeCode'])} {(' · ' + e(source['dates'])) if 'dates' in source else ''}</p>
 <h3>{e(watch['title'])}</h3><p>{e(watch['profile'])}</p></div>
-<a class="button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer" data-ncl-window>Open on NCL ↗</a></div>
+<a class="button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open on NCL ↗</a></div>
 <dl class="metrics"><div><dt>Last verified total</dt><dd>{money(current,currency)}</dd></div>
 <div><dt>Lowest recorded</dt><dd>{money(lowest,currency)}</dd></div>
 <div><dt>Price change</dt><dd>{money(delta,currency)}</dd></div>
 <div><dt>Booked minus quote</dt><dd>{money(savings,currency)}</dd></div></dl>
 <p class="metadata">{quote_status}</p>
-<div class="check-row"><a class="button primary" href="/?quote={key}#quote-{key}">Check now</a>
+<div class="check-row"><a class="button primary" href="/?quote={key}#quote-{key}" data-check-ncl="{e(watch['url'], quote=True)}">Check now</a>
 <span>Last activity · {recent}<br>Next status check · {time_label(watch['next_check'])}</span></div>
 <details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
 <summary>Save an NCL quote or report an unavailable cabin</summary>
-<p><a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer" data-ncl-window>Open this booking on NCL ↗</a>.
+<p><a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open this booking on NCL ↗</a>.
 Continue to Offers and open View Guest Breakdown. Confirm the sailing, guest count,
 cabin category, rate, currency, packages and airfare match this watch. Use the exact Total including taxes and fees.</p>
 <form method="post" action="/record" class="fields" data-quote-form>{self.hidden(key)}
