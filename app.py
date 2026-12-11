@@ -12,9 +12,9 @@ from html import escape as e
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from accounts import Accounts, COOKIE, OWNER_ID, SESSION_TTL
+from accounts import Accounts, COOKIE, MEMBER_PASSWORD_MIN, OWNER_ID, SESSION_TTL
 from quote_ocr import MAX_PNG_BYTES, read_png
-from tracking import BLOCKED, BLOCK_REASON, Mailer, Store, amount, money
+from tracking import BLOCKED, BLOCK_REASON, Mailer, Store, amount, mail_failure_message, money
 
 QUOTE_SCRIPT = Path(__file__).with_name("quote.js").read_bytes()
 CSS = Path(__file__).with_name("style.css").read_bytes()
@@ -157,8 +157,8 @@ class Dashboard:
         return self.account_page("Join Price Watch", f"""<form method="post" action="/join" class="account-form">
 <input type="hidden" name="invite" value="{e(token, quote=True)}">
 <label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="32"></label>
-<label>Password<input name="password" type="password" autocomplete="new-password" required minlength="16" maxlength="256"></label>
-<p>Choose a password with at least 16 characters.</p>
+<label>Password<input name="password" type="password" autocomplete="new-password" required minlength="{MEMBER_PASSWORD_MIN}" maxlength="256"></label>
+<p>Choose a password with at least {MEMBER_PASSWORD_MIN} characters.</p>
 <div><button class="primary">Create account</button></div></form>""", error)
 
     def alert_address(self, identity):
@@ -288,8 +288,8 @@ class Dashboard:
                             ),
                         })
                         sent_to = recipient
-                    except (OSError, smtplib.SMTPException):
-                        error = "Email delivery could not be confirmed. You can copy the invitation link below."
+                    except (OSError, smtplib.SMTPException) as failure:
+                        error = f"{mail_failure_message(failure)} You can copy the invitation link below."
                 return response("200 OK", self.manage_admin(identity, now, invite=token, error=error, sent_to=sent_to))
             if not re.fullmatch(r"[1-9][0-9]{0,17}", fields.get("id", "")):
                 raise ValueError("Choose a valid account or invitation.")

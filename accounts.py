@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 
 OWNER_ID = 1
+MEMBER_PASSWORD_MIN = 8
 SESSION_TTL = 7 * 86400
 INVITE_TTL = 3 * 86400
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -151,8 +152,8 @@ class Accounts:
             raise ValueError("This invitation is invalid, expired, or already used.")
         if not USERNAME_PATTERN.fullmatch(username) or username.casefold() == self.owner.casefold():
             raise ValueError("Choose a different username with 3–32 letters, digits, dots, dashes or underscores.")
-        if not 16 <= len(password) <= 256:
-            raise ValueError("Choose a password with 16–256 characters.")
+        if not MEMBER_PASSWORD_MIN <= len(password) <= 256:
+            raise ValueError(f"Choose a password with {MEMBER_PASSWORD_MIN}–256 characters.")
         salt = secrets.token_bytes(16)
         hashed = password_hash(password, salt)
         try:

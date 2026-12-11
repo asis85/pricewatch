@@ -73,8 +73,9 @@ class PriceWatchTests(unittest.TestCase):
         self.assertNotIn("Invitation link", self.request("/admin")[2])
         self.assertIn('>Admin</a>', self.request()[2])
         self.assertTrue(self.request("/join", query=f"invite={invite}", authorised=False)[0].startswith("200"))
-        credentials = {"username": "voyager", "password": "member-password-long"}
+        credentials = {"username": "voyager", "password": "member-8"}
         registration = dict(credentials, invite=invite)
+        self.assertTrue(self.request("/join", dict(registration, password="short-7"), authorised=False)[0].startswith("400"))
         status, headers, _ = self.request("/join", registration, authorised=False)
         self.assertEqual(status, "303 See Other")
         member_cookie = headers["Set-Cookie"].split(";")[0]
@@ -150,8 +151,14 @@ class PriceWatchTests(unittest.TestCase):
         mailer.send.side_effect = smtplib.SMTPServerDisconnected()
         status, _, html = self.request("/invite", invite_form)
         self.assertEqual(status, "200 OK")
-        self.assertIn("Email delivery could not be confirmed", html)
+        self.assertIn("mail server connection was interrupted", html)
         self.assertIn("Invitation link", html)
+
+        mailer.send.side_effect = smtplib.SMTPAuthenticationError(535, b"private relay details")
+        status, _, html = self.request("/invite", invite_form)
+        self.assertEqual(status, "200 OK")
+        self.assertIn("SMTP_USER and SMTP_PASSWORD", html)
+        self.assertNotIn("private relay details", html)
 
     def test_owner_login_and_invitation_expiry(self):
         self.assertTrue(self.request("/login", {"username": "admin", "password": "wrong"}, authorised=False)[0].startswith("401"))

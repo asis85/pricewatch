@@ -185,6 +185,20 @@ class Store:
                     db.execute("UPDATE outbox SET state='sent',sent_at=? WHERE id=?", (now, row["id"]))
 
 
+def mail_failure_message(error):
+    if isinstance(error, smtplib.SMTPAuthenticationError):
+        return "The mail server rejected the mailbox login. Check SMTP_USER and SMTP_PASSWORD in Dokploy."
+    if isinstance(error, smtplib.SMTPSenderRefused):
+        return "The mail server rejected the sender. Check SMTP_FROM in Dokploy."
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        return "The mail server rejected the invitee address. Check the address and the mailbox’s relay permissions."
+    if isinstance(error, smtplib.SMTPDataError):
+        return "The mail server declined the message after accepting the address."
+    if isinstance(error, ssl.SSLError):
+        return "The mail server’s secure connection failed. Check SMTP_HOST, SMTP_PORT and SMTP_TLS in Dokploy."
+    return "The mail server connection was interrupted or could not be opened from Dokploy."
+
+
 class Mailer:
     def __init__(self):
         self.host = os.getenv("SMTP_HOST", "")
@@ -213,9 +227,15 @@ class Mailer:
             client = smtplib.SMTP_SSL(self.host, self.port, timeout=15, context=context)
         else:
             client = smtplib.SMTP(self.host, self.port, timeout=15)
-        with client:
-            if self.mode == "starttls":
-                client.starttls(context=context)
-            if self.user:
-                client.login(self.user, self.password)
-            client.send_message(message, from_addr=self.sender, to_addrs=[recipient])
+        accepted = False
+        try:
+            with client:
+                if self.mode == "starttls":
+                    client.starttls(context=context)
+                if self.user:
+                    client.login(self.user, self.password)
+                client.send_message(message, from_addr=self.sender, to_addrs=[recipient])
+                accepted = True
+        except (OSError, smtplib.SMTPException):
+            if not accepted:
+                raise

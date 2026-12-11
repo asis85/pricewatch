@@ -31,7 +31,7 @@ NCL’s [robots policy](https://www.ncl.com/robots.txt) disallows automated acce
 
 ## Invite someone
 
-Sign in with the same owner username and password configured in Dokploy. Open **Admin → Invite a user**, enter their name and email, and select **Send invitation**. The email contains their setup link and sets their alert destination. If mail fails, you can copy the link from the confirmation page. Each invitation works once and expires after three days. The invitee chooses a username and password, then starts with an empty dashboard. They see only their own watches and history. The owner can revoke pending links and disable a member’s access without deleting their watches. There is no public signup or self-service password reset.
+Sign in with the same owner username and password configured in Dokploy. Open **Admin → Invite a user**, enter their name and email, and select **Send invitation**. The email contains their setup link and sets their alert destination. If mail fails, you can copy the link from the confirmation page. Each invitation works once and expires after three days. The invitee chooses a username and a password of at least eight characters, then starts with an empty dashboard. They see only their own watches and history. The owner can revoke pending links and disable a member’s access without deleting their watches. There is no public signup or self-service password reset.
 
 On first startup after upgrading from the single-login release, SQLite assigns existing watches to the owner account. The related prices and history stay associated with those watches. Back up the volume before the upgrade. Existing owner credentials work on the new sign-in page.
 
