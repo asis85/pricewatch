@@ -29,3 +29,5 @@ main.shell{padding-bottom:2rem}.hero{margin-top:1rem;padding:clamp(1rem,3vw,1.8r
 .brand-nav{display:flex;align-items:center;gap:.9rem;font-size:.9rem}.brand-nav a:hover,.brand-nav a:focus-visible{text-decoration:underline}
 
 .capture-dialog [hidden]{display:none}.capture-dialog img{object-fit:contain}
+
+.account-form + .account-form{margin-top:1rem}

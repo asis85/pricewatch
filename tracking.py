@@ -120,6 +120,11 @@ class Store:
         )
         return result.lastrowid
 
+    def account_email(self, account_id):
+        with self.connect() as db:
+            row = db.execute("SELECT email FROM members WHERE id=?", (account_id,)).fetchone()
+        return row["email"] if row else ""
+
     def cancel_reminders(self, db, watch_id):
         db.execute("UPDATE outbox SET state='cancelled' WHERE watch_id=? AND subject=? AND state='pending'",
                    (watch_id, REMINDER_SUBJECT))
@@ -161,11 +166,12 @@ class Store:
                 return
             reminders = db.execute(
                 "SELECT watches.*,members.email FROM watches JOIN members ON members.id=watches.owner_id "
-                "WHERE next_reminder<=? AND ((owner_id=? AND ?) OR (members.active=1 AND members.email<>''))",
+                "WHERE next_reminder<=? AND ((owner_id=? AND (members.email<>'' OR ?)) "
+                "OR (members.active=1 AND members.email<>''))",
                 (now, OWNER_ID, self.owner_mail_enabled),
             ).fetchall()
             for watch in reminders:
-                recipient = "" if watch["owner_id"] == OWNER_ID else watch["email"]
+                recipient = watch["email"]
                 body = (f"Time to check the latest quote for {watch['title']}.\n\n"
                         "Open Price Watch and select Check price to review the booking and save an updated total.\n\n"
                         f"{dashboard_url}/#watch-{watch['id']}\n")
@@ -198,14 +204,12 @@ class Store:
                 self.cancel_reminders(db, watch_id)
             if not self.mail_enabled:
                 return
-            recipient = ""
-            if owner_id == OWNER_ID and not self.owner_mail_enabled:
+            member = db.execute(
+                "SELECT email FROM members WHERE id=? AND (id=? OR active=1)", (owner_id, OWNER_ID),
+            ).fetchone()
+            if not member or (not member["email"] and (owner_id != OWNER_ID or not self.owner_mail_enabled)):
                 return
-            if owner_id != OWNER_ID:
-                member = db.execute("SELECT email FROM members WHERE id=? AND active=1", (owner_id,)).fetchone()
-                if not member or not member["email"]:
-                    return
-                recipient = member["email"]
+            recipient = member["email"]
             old = previous["amount"] if previous else None
             target = watch["target"]
             reasons = []

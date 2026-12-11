@@ -108,7 +108,7 @@ class Dashboard:
             return response("200 OK", QUOTE_SCRIPT, "text/javascript; charset=utf-8")
         now = int(time.time())
         identity = self.accounts.identity(env.get("HTTP_COOKIE", ""), now)
-        if path in {"/login", "/join", "/account", "/admin", "/test-smtp", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
+        if path in {"/login", "/join", "/account", "/email-code", "/confirm-email", "/admin", "/test-smtp", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
             return self.account_request(env, response, identity, now)
         if identity is None:
             return response("401 Unauthorized", self.login_page())
@@ -164,25 +164,63 @@ class Dashboard:
 <div><button class="primary">Create account</button></div></form>""", error)
 
     def alert_address(self, identity):
-        if identity.id == OWNER_ID:
-            return self.store.owner_mail_enabled
-        with self.store.connect() as db:
-            return db.execute("SELECT email FROM members WHERE id=?", (identity.id,)).fetchone()["email"]
+        return bool(self.store.account_email(identity.id) or
+                    (identity.id == OWNER_ID and self.store.owner_mail_enabled))
 
     def reminder_setup_message(self, identity):
         if not self.store.mail_enabled:
             return "Email is not configured yet."
-        if self.alert_address(identity):
-            return ""
-        if identity.id == OWNER_ID:
-            return "Add your email address as SMTP_TO in Dokploy, then redeploy to enable reminders for your admin account."
-        return "This account has no alert email address. Contact the Price Watch admin."
+        if not self.alert_address(identity):
+            return "Add and verify your email in Account to enable reminders."
+        return ""
 
-    def manage_account(self, identity):
+    def manage_account(self, identity, now, status="", error=""):
         admin_link = '<a href="/admin">Admin</a>' if identity.id == OWNER_ID else ""
-        return self.account_page("Account", f'<p>Signed in as <strong>{e(identity.username)}</strong>.</p>'
-                                 f'<form method="post" action="/logout" class="account-row">{self.hidden(identity)}'
-                                 f'<a href="/">Back to watches</a>{admin_link}<button>Sign out</button></form>')
+        content = f'<p>Signed in as <strong>{e(identity.username)}</strong>.</p>'
+        if status:
+            content += f'<p role="status">{e(status)}</p>'
+        if self.mailer:
+            email = self.store.account_email(identity.id)
+            current = f'Reminders and price alerts go to <strong>{e(email)}</strong>.' if email else (
+                "Your account uses the admin email from Dokploy." if identity.id == OWNER_ID and self.store.owner_mail_enabled
+                else "Add an email address to receive reminders and price alerts."
+            )
+            pending = self.accounts.pending_email(identity.id, now)
+            content += f"""<h2 id="reminder-email">Reminder email</h2><p>{current}</p>
+<form method="post" action="/email-code" class="account-form">{self.hidden(identity)}
+<label>{"New email address" if email else "Email address"}<input type="email" name="email" autocomplete="email" required maxlength="254"></label>
+<div><button>Send verification code</button></div></form>"""
+            if pending:
+                content += f"""<form method="post" action="/confirm-email" class="account-form">
+{self.hidden(identity)}<p>Enter the code sent to <strong>{e(pending)}</strong>. It expires after 15 minutes.</p>
+<label>Verification code<input name="code" autocomplete="one-time-code" autocapitalize="characters"
+ required maxlength="8"></label><div><button class="primary">Verify email</button></div></form>"""
+        content += (f'<form method="post" action="/logout" class="account-row">{self.hidden(identity)}'
+                    f'<a href="/">Back to watches</a>{admin_link}<button>Sign out</button></form>')
+        return self.account_page("Account", content, error)
+
+    def change_email(self, path, fields, identity, now):
+        if not self.mailer:
+            return self.manage_account(identity, now, error="Email is not configured yet.")
+        if path == "/confirm-email":
+            if self.accounts.confirm_email(identity.id, fields.get("code", ""), now):
+                return self.manage_account(identity, now, status="Email verified. You can now enable reminders on any watch.")
+            return self.manage_account(identity, now, error="That code was incorrect or expired. Check it or request another code.")
+        email = fields.get("email", "").strip()
+        try:
+            code = self.accounts.request_email_code(identity.id, email, now)
+        except ValueError as failure:
+            return self.manage_account(identity, now, error=str(failure))
+        try:
+            self.mailer.send({
+                "recipient": email,
+                "subject": "Verify your Price Watch email",
+                "body": f"Your Price Watch verification code is {code}.\n\n"
+                        "Enter it in your Price Watch account within 15 minutes.\n",
+            })
+        except (OSError, smtplib.SMTPException) as failure:
+            return self.manage_account(identity, now, error=mail_failure_message(failure))
+        return self.manage_account(identity, now, status="Verification email accepted by the mail server.")
 
     def manage_admin(self, identity, now, invite="", error="", sent_to="", name="", email="", status_message="", message_id=""):
         with self.store.connect() as db:
@@ -253,7 +291,7 @@ class Dashboard:
                 if identity is None:
                     return response("303 See Other", "", extra=[("Location", "/login")])
                 if path == "/account":
-                    return response("200 OK", self.manage_account(identity))
+                    return response("200 OK", self.manage_account(identity, now))
                 if identity.id != OWNER_ID:
                     return response("403 Forbidden", "Owner access is required.", "text/plain")
                 return response("200 OK", self.manage_admin(identity, now))
@@ -285,6 +323,8 @@ class Dashboard:
         if path == "/logout":
             self.accounts.logout(identity.token)
             return response("303 See Other", "", extra=[("Location", "/login"), ("Set-Cookie", self.session_cookie(max_age=0))])
+        if path in {"/email-code", "/confirm-email"}:
+            return response("200 OK", self.change_email(path, fields, identity, now))
         if identity.id != OWNER_ID:
             return response("403 Forbidden", "Owner access is required.", "text/plain")
         if path == "/test-smtp":
@@ -484,6 +524,8 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         reminder_details = f'<details{reminder_open}><summary>Email reminder</summary>'
         if setup:
             reminder_details += f'<p>{e(setup)}</p>'
+            if self.store.mail_enabled:
+                reminder_details += '<p><a href="/account#reminder-email">Set up your email</a></p>'
             if reminder_active:
                 reminder_details += (f'<form method="post" action="/reminder">{self.hidden(identity, key)}'
                                      '<button name="reminder" value="off">Turn off reminder</button></form>')

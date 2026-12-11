@@ -282,7 +282,7 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn('Email is not configured yet.', self.request()[2])
         self.store.mail_enabled = True
         self.store.owner_mail_enabled = False
-        self.assertIn('Add your email address as SMTP_TO', self.request()[2])
+        self.assertIn('Add and verify your email in Account', self.request()[2])
         self.assertNotIn('>Save reminder</button>', self.request()[2])
         self.store.owner_mail_enabled = True
         self.assertIn('data-read-snapshot', quote_view)
@@ -347,6 +347,44 @@ class PriceWatchTests(unittest.TestCase):
         with self.store.connect() as db:
             self.assertIsNone(db.execute("SELECT next_reminder FROM watches").fetchone()[0])
             self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 1)
+
+    def test_any_account_can_verify_a_reminder_email(self):
+        self.store.owner_mail_enabled = False
+        self.dashboard.mailer = Mock()
+        self.create()
+        alert_form = {"csrf": self.csrf, "watch": "1", "reminder": "weekly"}
+        self.assertTrue(self.request("/reminder", alert_form)[0].startswith("400"))
+        email_form = {"csrf": self.csrf, "email": "owner-verified@example.net"}
+        self.assertIn("Set up your email", self.request()[2])
+        self.assertTrue(self.request("/email-code", email_form, authorised=False)[0].startswith("403"))
+        self.assertIn("Verification email accepted", self.request("/email-code", email_form)[2])
+        message = self.dashboard.mailer.send.call_args.args[0]
+        self.assertEqual(message["recipient"], email_form["email"])
+        code = re.search(r"code is ([A-Z2-9]{8})", message["body"])[1]
+        self.assertEqual(self.store.account_email(1), "")
+        self.assertIn("Wait one minute", self.request("/email-code", email_form)[2])
+        self.assertIn("incorrect or expired", self.request("/confirm-email", {"csrf": self.csrf, "code": "WRONG"})[2])
+        self.assertIn("Email verified", self.request("/confirm-email", {"csrf": self.csrf, "code": code})[2])
+        now = int(time.time())
+        with patch("app.time.time", return_value=now):
+            self.assertEqual(self.request("/reminder", alert_form)[0], "303 See Other")
+        self.store.scheduled(now + REMINDER_INTERVAL, self.origin)
+        sent = []
+        self.store.deliver(sent.append, now + REMINDER_INTERVAL)
+        self.assertEqual([row["recipient"] for row in sent], ["owner-verified@example.net"])
+
+        member = self.dashboard.accounts.redeem(self.dashboard.accounts.invite(now), "sailor", "sailor-8", now)
+        cookie = f"{COOKIE}={self.dashboard.accounts.create_session(member, now)}"
+        member_csrf = self.csrf_for(cookie)
+        self.assertIn("Add an email address", self.request("/account", cookie=cookie)[2])
+        self.request("/email-code", {"csrf": member_csrf, "email": "guest-verified@example.net"}, cookie=cookie)
+        member_mail = self.dashboard.mailer.send.call_args.args[0]
+        self.assertEqual(member_mail["recipient"], "guest-verified@example.net")
+        member_code = re.search(r"code is ([A-Z2-9]{8})", member_mail["body"])[1]
+        self.assertIn("Email verified", self.request("/confirm-email",
+                      {"csrf": member_csrf, "code": member_code}, cookie=cookie)[2])
+        self.assertEqual(self.store.account_email(member), "guest-verified@example.net")
+        self.assertEqual(self.store.account_email(1), "owner-verified@example.net")
 
     def test_member_reminders_use_their_email_with_owner_email_disabled(self):
         self.store.owner_mail_enabled = False

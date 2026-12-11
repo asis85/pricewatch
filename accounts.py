@@ -13,6 +13,8 @@ OWNER_ID = 1
 MEMBER_PASSWORD_MIN = 8
 SESSION_TTL = 7 * 86400
 INVITE_TTL = 3 * 86400
+EMAIL_CODE_TTL = 15 * 60
+EMAIL_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 USERNAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{2,31}")
 COOKIE = "pricewatch_session"
@@ -32,6 +34,10 @@ CREATE TABLE IF NOT EXISTS invitations (
 CREATE TABLE IF NOT EXISTS sessions (
  digest TEXT PRIMARY KEY, account_id INTEGER NOT NULL, expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS email_confirmations (
+ account_id INTEGER PRIMARY KEY REFERENCES members(id), email TEXT NOT NULL,
+ digest TEXT NOT NULL, issued INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
+);
 INSERT OR IGNORE INTO members(id,username,salt,password_hash,active)
 VALUES (1,':owner',X'',X'',0);
 """
@@ -46,6 +52,12 @@ class Identity:
 
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def valid_email(email):
+    return len(email) <= 254 and bool(re.fullmatch(
+        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", email,
+    ))
 
 
 def password_hash(password, salt):
@@ -126,12 +138,56 @@ class Accounts:
         with self.store.connect() as db:
             db.execute("DELETE FROM sessions WHERE digest IN (?,?)", (digest(token), self.owner_session_digest(token)))
 
+    def request_email_code(self, account_id, email, now):
+        email = email.strip()
+        if not email or not valid_email(email):
+            raise ValueError("Enter one valid email address.")
+        code = "".join(secrets.choice(EMAIL_CODE_ALPHABET) for _ in range(8))
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT issued FROM email_confirmations WHERE account_id=?", (account_id,)).fetchone()
+            if existing and existing["issued"] > now - 60:
+                raise ValueError("Wait one minute before requesting another code.")
+            db.execute(
+                "INSERT INTO email_confirmations(account_id,email,digest,issued,attempts) VALUES(?,?,?,?,0) "
+                "ON CONFLICT(account_id) DO UPDATE SET email=excluded.email,digest=excluded.digest,"
+                "issued=excluded.issued,attempts=0",
+                (account_id, email, digest(code), now),
+            )
+        return code
+
+    def pending_email(self, account_id, now):
+        with self.store.connect() as db:
+            row = db.execute(
+                "SELECT email FROM email_confirmations WHERE account_id=? AND issued>? AND attempts<6",
+                (account_id, now - EMAIL_CODE_TTL),
+            ).fetchone()
+        return row["email"] if row else ""
+
+    def confirm_email(self, account_id, code, now):
+        code = code.strip().upper()
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM email_confirmations WHERE account_id=?", (account_id,)).fetchone()
+            if row is None or row["issued"] <= now - EMAIL_CODE_TTL or row["attempts"] >= 6:
+                return False
+            if not hmac.compare_digest(digest(code), row["digest"]):
+                db.execute("UPDATE email_confirmations SET attempts=attempts+1 WHERE account_id=?", (account_id,))
+                return False
+            db.execute("UPDATE members SET email=? WHERE id=?", (row["email"], account_id))
+            db.execute("DELETE FROM email_confirmations WHERE account_id=?", (account_id,))
+            db.execute(
+                "UPDATE outbox SET state='cancelled' WHERE state='pending' AND watch_id IN "
+                "(SELECT id FROM watches WHERE owner_id=?)", (account_id,),
+            )
+            return True
+
     def invite(self, now, email="", display_name=""):
         email = email.strip()
         display_name = display_name.strip()
         if len(display_name) > 80 or any(ord(char) < 32 or ord(char) == 127 for char in display_name):
             raise ValueError("Enter a name up to 80 characters.")
-        if email and (len(email) > 254 or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", email)):
+        if email and not valid_email(email):
             raise ValueError("Enter one email address for this invitation.")
         token = secrets.token_urlsafe(32)
         with self.store.connect() as db:
