@@ -72,9 +72,10 @@ def money(cents, currency):
 
 
 class Store:
-    def __init__(self, path, mail_enabled=False, seed=True):
+    def __init__(self, path, mail_enabled=False, seed=True, owner_mail_enabled=True):
         self.path = Path(path)
         self.mail_enabled = mail_enabled
+        self.owner_mail_enabled = owner_mail_enabled
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -137,6 +138,8 @@ class Store:
             if kind != "total" or not self.mail_enabled:
                 return
             recipient = ""
+            if owner_id == OWNER_ID and not self.owner_mail_enabled:
+                return
             if owner_id != OWNER_ID:
                 member = db.execute("SELECT email FROM members WHERE id=? AND active=1", (owner_id,)).fetchone()
                 if not member or not member["email"]:
@@ -162,7 +165,8 @@ class Store:
         # One scheduler process per deployment. A relay acknowledgement can precede a crash.
         with self.connect() as db:
             pending = db.execute(
-                "SELECT * FROM outbox WHERE state='pending' AND retry_at<=? ORDER BY id LIMIT 10", (now,)
+                "SELECT * FROM outbox WHERE state='pending' AND retry_at<=? "
+                "AND (recipient<>'' OR ?) ORDER BY id LIMIT 10", (now, self.owner_mail_enabled)
             ).fetchall()
         for row in pending:
             try:
@@ -187,7 +191,7 @@ class Mailer:
         self.password = os.getenv("SMTP_PASSWORD", "")
         self.mode = os.getenv("SMTP_TLS", "starttls")
         self.port = int(os.getenv("SMTP_PORT") or (465 if self.mode == "ssl" else 587))
-        if self.host and (not self.sender or not self.recipient or self.mode not in {"starttls", "ssl"}
+        if self.host and (not self.sender or self.mode not in {"starttls", "ssl"}
                           or bool(self.user) != bool(self.password)
                           or any("\n" in x or "\r" in x for x in (self.sender, self.recipient))):
             raise ValueError("Check SMTP_FROM, SMTP_TO, SMTP_TLS and relay credentials.")
@@ -197,6 +201,8 @@ class Mailer:
         message["Subject"] = row["subject"]
         message["From"] = self.sender
         recipient = (row["recipient"] if "recipient" in row.keys() else "") or self.recipient
+        if not recipient:
+            raise ValueError("An email recipient is required.")
         message["To"] = recipient
         message.set_content(row["body"])
         context = ssl.create_default_context()

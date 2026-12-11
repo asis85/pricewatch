@@ -7,7 +7,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 from wsgiref.validate import validator
 
@@ -121,6 +121,31 @@ class PriceWatchTests(unittest.TestCase):
         self.assertEqual(self.request("/disable-member", {"csrf": self.csrf, "id": "2"})[0], "303 See Other")
         self.assertTrue(self.request(cookie=logged_in_again)[0].startswith("401"))
         self.assertTrue(self.request("/login", credentials, authorised=False)[0].startswith("401"))
+
+    def test_invite_email_uses_invitee_address_and_preserves_link_if_delivery_fails(self):
+        mailer = Mock()
+        self.dashboard.mailer = mailer
+        self.store.owner_mail_enabled = False
+        invite_form = {"csrf": self.csrf, "email": "friend@example.net"}
+        status, _, html = self.request("/invite", invite_form)
+        self.assertEqual(status, "200 OK")
+        self.assertIn("Invitation sent to <strong>friend@example.net</strong>", html)
+        message = mailer.send.call_args.args[0]
+        self.assertEqual(message["recipient"], "friend@example.net")
+        link = re.search(r"https://[^\s]+/join\?invite=[A-Za-z0-9_-]{43}", message["body"])[0]
+        self.assertIn(link, html)
+        self.assertEqual(self.request("/join", query=link.split("?")[1], authorised=False)[0], "200 OK")
+
+        mailer.send.reset_mock()
+        self.assertTrue(self.request("/invite", dict(invite_form, email="bad@example.net,other@example.net"))[0].startswith("400"))
+        self.request("/invite", dict(invite_form, email=""))
+        mailer.send.assert_not_called()
+
+        mailer.send.side_effect = smtplib.SMTPServerDisconnected()
+        status, _, html = self.request("/invite", invite_form)
+        self.assertEqual(status, "200 OK")
+        self.assertIn("Email delivery could not be confirmed", html)
+        self.assertIn("Invitation link", html)
 
     def test_owner_login_and_invitation_expiry(self):
         self.assertTrue(self.request("/login", {"username": "admin", "password": "wrong"}, authorised=False)[0].startswith("401"))
@@ -334,7 +359,7 @@ class PriceWatchTests(unittest.TestCase):
         client = smtp.return_value
         with patch.dict("os.environ", {
             "SMTP_HOST": "mail.digitaloxide.digital", "SMTP_TLS": "ssl", "SMTP_PORT": "465",
-            "SMTP_FROM": "no_reply@digitaloxide.digital", "SMTP_TO": "owner@example.net",
+            "SMTP_FROM": "no_reply@digitaloxide.digital", "SMTP_TO": "",
             "SMTP_USER": "no_reply@digitaloxide.digital", "SMTP_PASSWORD": "example-test-secret",
         }):
             Mailer().send({"subject": "Price Watch", "body": "Verified quote", "recipient": "member@example.net"})

@@ -31,7 +31,7 @@ NCL’s [robots policy](https://www.ncl.com/robots.txt) disallows automated acce
 
 ## Invite someone
 
-Sign in with the same owner username and password configured in Dokploy. Open **Account → Create invitation**, optionally enter the recipient’s price-alert address, then copy and share the link yourself. Each invitation works once and expires after three days. The invitee chooses a username and password, then starts with an empty dashboard. They see only their own watches and history. The owner can revoke pending links and disable a member’s access without deleting their watches. There is no public signup or self-service password reset.
+Sign in with the same owner username and password configured in Dokploy. Open **Account → Create invitation**, enter the invitee’s email address to send the link and set their alert destination. Leave the email blank to share a link yourself. If mail fails, you can copy the link from the confirmation page. Each invitation works once and expires after three days. The invitee chooses a username and password, then starts with an empty dashboard. They see only their own watches and history. The owner can revoke pending links and disable a member’s access without deleting their watches. There is no public signup or self-service password reset.
 
 On first startup after upgrading from the single-login release, SQLite assigns existing watches to the owner account. The related prices and history stay associated with those watches. Back up the volume before the upgrade. Existing owner credentials work on the new sign-in page.
 
@@ -73,7 +73,7 @@ See the official [Compose guide](https://docs.dokploy.com/docs/core/docker-compo
 
 ### SMTP settings
 
-Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST`, `SMTP_FROM`, and a single `SMTP_TO` address to enable it. Set `SMTP_USER` and `SMTP_PASSWORD` if the relay requires authentication. Keep the password in Dokploy. For the Digitaloxide mailbox, set:
+Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST` and `SMTP_FROM` to enable it. Set `SMTP_USER` and `SMTP_PASSWORD` if the relay requires authentication. Keep the password in Dokploy. For the Digitaloxide mailbox, set:
 
 ```dotenv
 SMTP_HOST=mail.digitaloxide.digital
@@ -83,7 +83,7 @@ SMTP_USER=no_reply@digitaloxide.digital
 SMTP_FROM=no_reply@digitaloxide.digital
 ```
 
-Also set `SMTP_PASSWORD` to the mailbox password and `SMTP_TO` to the owner's alert address. Member alerts use the address on their invitation. Members invited without an address can use Price Watch without email alerts. `SMTP_TLS=starttls` defaults to port 587. `SMTP_TLS=ssl` defaults to port 465. Use `SMTP_PORT` for a relay’s alternate port. TLS certificates are verified. A disposable test watch can verify delivery with two manually entered test totals after deployment.
+Also set `SMTP_PASSWORD` to the mailbox password and optionally set `SMTP_TO` to the owner's alert address. Invitations and member alerts use the invitee’s own address. Members invited without an address can use Price Watch without email alerts. `SMTP_TLS=starttls` defaults to port 587. `SMTP_TLS=ssl` defaults to port 465. Use `SMTP_PORT` for a relay’s alternate port. TLS certificates are verified. A disposable test watch can verify delivery with two manually entered test totals after deployment.
 
 ## Verification
 

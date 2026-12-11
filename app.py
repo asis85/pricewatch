@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import secrets
+import smtplib
 import threading
 import time
 from datetime import datetime, timezone
@@ -62,12 +63,13 @@ def history_chart(totals, currency):
 
 
 class Dashboard:
-    def __init__(self, store, user, password, origin):
+    def __init__(self, store, user, password, origin, mailer=None):
         if not user or ":" in user or len(password) < 16:
             raise ValueError("Set ADMIN_USER and an ADMIN_PASSWORD of at least 16 characters.")
         if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?|http://(?:localhost|127\.0\.0\.1):[0-9]+", origin):
             raise ValueError("Set PUBLIC_ORIGIN to the HTTPS site origin or a loopback HTTP origin with port.")
         self.store = store
+        self.mailer = mailer
         self.accounts = Accounts(store, user, password)
         self.origin = origin
         self.csrf_key = secrets.token_bytes(32)
@@ -161,11 +163,11 @@ class Dashboard:
 
     def alert_address(self, identity):
         if identity.id == OWNER_ID:
-            return self.store.mail_enabled
+            return self.store.owner_mail_enabled
         with self.store.connect() as db:
             return db.execute("SELECT email FROM members WHERE id=?", (identity.id,)).fetchone()["email"]
 
-    def manage_account(self, identity, now, invite="", error=""):
+    def manage_account(self, identity, now, invite="", error="", sent_to=""):
         content = f'<p>Signed in as <strong>{e(identity.username)}</strong>.</p>'
         if identity.id == OWNER_ID:
             with self.store.connect() as db:
@@ -175,12 +177,17 @@ class Dashboard:
                                      (OWNER_ID,)).fetchall()
             if invite:
                 link = f"{self.origin}/join?invite={invite}"
+                if sent_to:
+                    content += f'<p role="status">Invitation sent to <strong>{e(sent_to)}</strong>.</p>'
                 content += (f'<label class="invite-link">Invitation link<input readonly value="{e(link, quote=True)}"></label>'
-                            '<p>Copy and send this link to one person. It expires in three days.</p>')
+                            '<p>This link expires in three days and works once.</p>')
+            instructions = ("Enter their email to send the invitation and enable their price alerts. "
+                            "Leave it blank to copy and share a link yourself." if self.mailer else
+                            "Copy the link to share it. You can include an address for alerts once email is configured.")
             content += f"""<h2>Invite someone</h2>
 <form method="post" action="/invite" class="account-form">{self.hidden(identity)}
-<label>Email for price alerts (optional)<input type="email" name="email" maxlength="254"></label>
-<p>Price Watch creates a link for you to share. If you enter an address, quote alerts can go to that person once email is enabled.</p>
+<label>Invitee email (optional)<input type="email" name="email" maxlength="254"></label>
+<p>{instructions}</p>
 <div><button class="primary">Create invitation</button></div></form>"""
             if invites:
                 content += "<h2>Pending invitations</h2>"
@@ -247,8 +254,26 @@ class Dashboard:
             return response("403 Forbidden", "Owner access is required.", "text/plain")
         try:
             if path == "/invite":
-                token = self.accounts.invite(now, fields.get("email", ""))
-                return response("200 OK", self.manage_account(identity, now, invite=token))
+                recipient = fields.get("email", "").strip()
+                token = self.accounts.invite(now, recipient)
+                sent_to = ""
+                error = ""
+                if self.mailer and recipient:
+                    try:
+                        self.mailer.send({
+                            "recipient": recipient,
+                            "subject": "Your invitation to MyVoyageBoard Price Watch",
+                            "body": (
+                                "You have been invited to MyVoyageBoard Price Watch.\n\n"
+                                f"Create your private account: {self.origin}/join?invite={token}\n\n"
+                                "This link expires in three days and works once. "
+                                "Price alerts for your watches will go to this address.\n"
+                            ),
+                        })
+                        sent_to = recipient
+                    except (OSError, smtplib.SMTPException):
+                        error = "Email delivery could not be confirmed. You can copy the invitation link below."
+                return response("200 OK", self.manage_account(identity, now, invite=token, error=error, sent_to=sent_to))
             if not re.fullmatch(r"[1-9][0-9]{0,17}", fields.get("id", "")):
                 raise ValueError("Choose a valid account or invitation.")
             item_id = int(fields["id"])
@@ -458,9 +483,9 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 def make_dashboard():
     mail = Mailer()
     store = Store(os.getenv("DB_PATH", "data/price-watch.sqlite3"), bool(mail.host),
-                  os.getenv("SEED_AQUA", "1") == "1")
+                  os.getenv("SEED_AQUA", "1") == "1", owner_mail_enabled=bool(mail.recipient))
     dashboard = Dashboard(store, os.getenv("ADMIN_USER", "admin"), os.environ["ADMIN_PASSWORD"],
-                          os.getenv("PUBLIC_ORIGIN", "http://127.0.0.1:8080"))
+                          os.getenv("PUBLIC_ORIGIN", "http://127.0.0.1:8080"), mailer=mail if mail.host else None)
 
     def scheduler():
         while True:
