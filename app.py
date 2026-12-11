@@ -261,7 +261,9 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <button type="button" data-close-capture aria-label="Close screenshot instructions">Close</button></div>
 <ol>
 <li>In the NCL window, click <strong>Continue</strong> and open <strong>View Guest Breakdown</strong> or the checkout <strong>Price Summary</strong>.</li>
-<li>Return here and take a screenshot. In the sharing picker, select the NCL window or tab showing the exact <strong>Total</strong>.</li>
+<li>Make sure the exact <strong>Total</strong> is visible in the NCL window. Return to Price Watch and click <strong>Take screenshot</strong>.</li>
+<li>In Safari, click <strong>Allow to Share Window</strong> when prompted.</li>
+<li>Find the NCL booking window and click <strong>Share This Window</strong>. In other browsers, select the NCL window or tab and confirm sharing.</li>
 <li>Review the image, click <strong>Read total</strong>, then confirm the suggested quote before saving.</li>
 </ol>
 <div class="capture-actions">

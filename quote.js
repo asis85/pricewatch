@@ -86,7 +86,7 @@ for (const form of document.querySelectorAll("[data-quote-form]")) {
   capture.addEventListener("click", async () => {
     discardSnapshot();
     capture.disabled = true;
-    setStatus("Select the NCL tab or window in your browser’s sharing picker.");
+    setStatus("In Safari, choose Allow to Share Window, then click Share This Window on the NCL booking.");
     try {
       const png = await captureFrame();
       if (!dialog.open) return;
