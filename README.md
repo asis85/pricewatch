@@ -73,7 +73,7 @@ See the official [Compose guide](https://docs.dokploy.com/docs/core/docker-compo
 
 ### SMTP settings
 
-Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST` and `SMTP_FROM` to enable it. Set `SMTP_USER` and `SMTP_PASSWORD` if the relay requires authentication. Keep the password in Dokploy. For the Digitaloxide mailbox, set:
+Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST` and `SMTP_FROM` to enable it. Set `SMTP_USER` and `SMTP_PASSWORD` if the relay requires authentication. Keep the password in Dokploy. Use single quotes around the value if it contains literal dollar signs, since Docker Compose interpolates unquoted and double-quoted values. In **Admin → Email connection**, **Test SMTP login** checks the running container’s login without sending an email. For the Digitaloxide mailbox, set:
 
 ```dotenv
 SMTP_HOST=mail.digitaloxide.digital

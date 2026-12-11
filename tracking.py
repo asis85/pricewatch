@@ -187,7 +187,11 @@ class Store:
 
 def mail_failure_message(error):
     if isinstance(error, smtplib.SMTPAuthenticationError):
-        return "The mail server rejected the mailbox login. Check SMTP_USER and SMTP_PASSWORD in Dokploy."
+        code = error.smtp_code
+        status = f" (SMTP {code})" if type(code) is int and 400 <= code < 600 else ""
+        if type(code) is int and 400 <= code < 500:
+            return f"The mail server temporarily refused authentication{status}. Retry later or check the provider’s mail logs."
+        return f"The mail server rejected the mailbox login{status}. Check SMTP_USER and SMTP_PASSWORD in Dokploy."
     if isinstance(error, smtplib.SMTPSenderRefused):
         return "The mail server rejected the sender. Check SMTP_FROM in Dokploy."
     if isinstance(error, smtplib.SMTPRecipientsRefused):
@@ -213,6 +217,23 @@ class Mailer:
                           or any("\n" in x or "\r" in x for x in (self.sender, self.recipient))):
             raise ValueError("Check SMTP_FROM, SMTP_TO, SMTP_TLS and relay credentials.")
 
+    def connect(self, context):
+        if self.mode == "ssl":
+            return smtplib.SMTP_SSL(self.host, self.port, timeout=15, context=context)
+        return smtplib.SMTP(self.host, self.port, timeout=15)
+
+    def authenticate(self, client, context):
+        if self.mode == "starttls":
+            client.starttls(context=context)
+        if self.user:
+            client.login(self.user, self.password)
+
+    def test_login(self):
+        context = ssl.create_default_context()
+        with self.connect(context) as client:
+            self.authenticate(client, context)
+        return bool(self.user)
+
     def send(self, row):
         message = EmailMessage()
         message["Subject"] = row["subject"]
@@ -223,17 +244,10 @@ class Mailer:
         message["To"] = recipient
         message.set_content(row["body"])
         context = ssl.create_default_context()
-        if self.mode == "ssl":
-            client = smtplib.SMTP_SSL(self.host, self.port, timeout=15, context=context)
-        else:
-            client = smtplib.SMTP(self.host, self.port, timeout=15)
         accepted = False
         try:
-            with client:
-                if self.mode == "starttls":
-                    client.starttls(context=context)
-                if self.user:
-                    client.login(self.user, self.password)
+            with self.connect(context) as client:
+                self.authenticate(client, context)
                 client.send_message(message, from_addr=self.sender, to_addrs=[recipient])
                 accepted = True
         except (OSError, smtplib.SMTPException):

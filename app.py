@@ -104,7 +104,7 @@ class Dashboard:
             return response("200 OK", CSS, "text/css; charset=utf-8")
         now = int(time.time())
         identity = self.accounts.identity(env.get("HTTP_COOKIE", ""), now)
-        if path in {"/login", "/join", "/account", "/admin", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
+        if path in {"/login", "/join", "/account", "/admin", "/test-smtp", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
             return self.account_request(env, response, identity, now)
         if identity is None:
             return response("401 Unauthorized", self.login_page())
@@ -173,7 +173,7 @@ class Dashboard:
                                  f'<form method="post" action="/logout" class="account-row">{self.hidden(identity)}'
                                  f'<a href="/">Back to watches</a>{admin_link}<button>Sign out</button></form>')
 
-    def manage_admin(self, identity, now, invite="", error="", sent_to="", name="", email=""):
+    def manage_admin(self, identity, now, invite="", error="", sent_to="", name="", email="", status_message=""):
         with self.store.connect() as db:
             invites = db.execute(
                 "SELECT id,expires,email,display_name FROM invitations WHERE expires>? "
@@ -184,6 +184,8 @@ class Dashboard:
                 (OWNER_ID,),
             ).fetchall()
         content = '<p><a href="/">Back to watches</a> · <a href="/account">Account</a></p>'
+        if status_message:
+            content += f'<p role="status">{e(status_message)}</p>'
         if invite:
             link = f"{self.origin}/join?invite={invite}"
             if sent_to:
@@ -200,6 +202,11 @@ class Dashboard:
 <label>Email<input type="email" name="email" autocomplete="off" required maxlength="254" value="{e(email, quote=True)}"></label>
 <p>{instructions}</p>
 <div><button class="primary">{button}</button></div></form>"""
+        if self.mailer:
+            connection = f"{self.mailer.host}:{self.mailer.port} · {self.mailer.mode.upper()}"
+            content += (f'<h2>Email connection</h2><p>{e(connection)}</p>'
+                        f'<form method="post" action="/test-smtp">{self.hidden(identity)}'
+                        '<button>Test SMTP login</button></form>')
         if invites:
             content += "<h2>Pending invitations</h2>"
             for row in invites:
@@ -266,6 +273,15 @@ class Dashboard:
             return response("303 See Other", "", extra=[("Location", "/login"), ("Set-Cookie", self.session_cookie(max_age=0))])
         if identity.id != OWNER_ID:
             return response("403 Forbidden", "Owner access is required.", "text/plain")
+        if path == "/test-smtp":
+            if not self.mailer:
+                return response("400 Bad Request", self.manage_admin(identity, now, error="SMTP is not configured."))
+            try:
+                signed_in = self.mailer.test_login()
+            except (OSError, smtplib.SMTPException) as failure:
+                return response("200 OK", self.manage_admin(identity, now, error=mail_failure_message(failure)))
+            message = "SMTP login succeeded." if signed_in else "SMTP TLS connection succeeded. No mailbox login is configured."
+            return response("200 OK", self.manage_admin(identity, now, status_message=message + " No email was sent."))
         name = fields.get("name", "").strip()
         recipient = fields.get("email", "").strip()
         try:
