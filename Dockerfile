@@ -8,7 +8,7 @@ RUN apt-get update \
     && groupadd --gid 10001 pricewatch \
     && useradd --uid 10001 --gid 10001 --no-create-home pricewatch \
     && install -d -o 10001 -g 10001 /data
-COPY app.py tracking.py quote_ocr.py quote.js style.css ./
+COPY app.py accounts.py tracking.py quote_ocr.py quote.js style.css ./
 USER 10001:10001
 EXPOSE 8080
 CMD ["waitress-serve", "--host=0.0.0.0", "--port=8080", "--max-request-body-size=5242880", "--inbuf-overflow=6291456", "--call", "app:make_dashboard"]

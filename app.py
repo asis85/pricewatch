@@ -1,6 +1,4 @@
 """MyVoyageBoard Price Watch dashboard and single-process scheduler."""
-import base64
-import binascii
 import hmac
 import logging
 import os
@@ -13,6 +11,7 @@ from html import escape as e
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from accounts import Accounts, COOKIE, OWNER_ID, SESSION_TTL
 from quote_ocr import MAX_PNG_BYTES, read_png
 from tracking import BLOCKED, BLOCK_REASON, Mailer, Store, amount, money
 
@@ -69,18 +68,16 @@ class Dashboard:
         if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?|http://(?:localhost|127\.0\.0\.1):[0-9]+", origin):
             raise ValueError("Set PUBLIC_ORIGIN to the HTTPS site origin or a loopback HTTP origin with port.")
         self.store = store
-        self.credentials = f"{user}:{password}".encode()
+        self.accounts = Accounts(store, user, password)
         self.origin = origin
-        self.csrf = secrets.token_urlsafe(32)
+        self.csrf_key = secrets.token_bytes(32)
 
-    def authorised(self, env):
-        scheme, _, credential = env.get("HTTP_AUTHORIZATION", "").partition(" ")
-        if scheme.lower() != "basic":
-            return False
-        try:
-            return hmac.compare_digest(base64.b64decode(credential, validate=True), self.credentials)
-        except (ValueError, binascii.Error):
-            return False
+    def csrf_for(self, identity):
+        return hmac.new(self.csrf_key, identity.token.encode(), "sha256").hexdigest()
+
+    def session_cookie(self, token="", max_age=SESSION_TTL):
+        secure = "; Secure" if self.origin.startswith("https://") else ""
+        return f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
 
     def __call__(self, env, start):
         def response(status, body, content_type="text/html; charset=utf-8", extra=()):
@@ -101,41 +98,171 @@ class Dashboard:
             with self.store.connect() as db:
                 db.execute("SELECT id FROM watches LIMIT 1").fetchone()
             return response("200 OK", "ok\n", "text/plain")
-        if not self.authorised(env):
-            return response("401 Unauthorized", "Sign in to Price Watch.", "text/plain",
-                            [("WWW-Authenticate", 'Basic realm="MyVoyageBoard Price Watch", charset="UTF-8"')])
         if method == "GET" and path == "/style.css":
             return response("200 OK", CSS, "text/css; charset=utf-8")
+        now = int(time.time())
+        identity = self.accounts.identity(env.get("HTTP_COOKIE", ""), now)
+        if path in {"/login", "/join", "/account", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
+            return self.account_request(env, response, identity, now)
+        if identity is None:
+            return response("401 Unauthorized", self.login_page())
         if method == "GET" and path == "/quote.js":
             return response("200 OK", QUOTE_SCRIPT, "text/javascript; charset=utf-8")
         if method == "POST" and path == "/quote-image":
-            status, body = self.quote_image(env)
+            status, body = self.quote_image(env, identity)
             return response(status, body, "text/plain; charset=utf-8")
         if method == "GET" and path == "/":
             query = env.get("QUERY_STRING", "")
             selected = re.fullmatch(r"quote=([1-9][0-9]{0,18})", query)
-            return response("200 OK", self.render(quote_watch=int(selected[1]) if selected else None, show_add=query == "add=1"))
+            return response("200 OK", self.render(identity, quote_watch=int(selected[1]) if selected else None, show_add=query == "add=1"))
         if method != "POST" or path not in {"/add", "/check", "/record", "/prices"}:
             return response("404 Not Found", "Page not found.", "text/plain")
         if env.get("HTTP_ORIGIN") != self.origin:
             return response("403 Forbidden", "Origin does not match PUBLIC_ORIGIN.", "text/plain")
         try:
-            length = int(env.get("CONTENT_LENGTH") or "0")
-            if not 0 < length <= 16384 or env.get("CONTENT_TYPE", "").split(";")[0] != "application/x-www-form-urlencoded":
-                raise ValueError("Invalid form.")
-            form = parse_qs(env["wsgi.input"].read(length).decode(), keep_blank_values=True, max_num_fields=20)
-            fields = {key: values[0] for key, values in form.items()}
-            if not hmac.compare_digest(fields.get("csrf", "").encode(), self.csrf.encode()):
+            fields = self.form_fields(env)
+            if not hmac.compare_digest(fields.get("csrf", "").encode(), self.csrf_for(identity).encode()):
                 return response("403 Forbidden", "Reload the dashboard and try again.", "text/plain")
-            watch_id = self.submit(path, fields)
+            watch_id = self.submit(path, fields, identity.id)
         except (ValueError, KeyError) as error:
-            return response("400 Bad Request", self.render(error=str(error) if isinstance(error, ValueError)
+            return response("400 Bad Request", self.render(identity, error=str(error) if isinstance(error, ValueError)
                                                            else "A required field is missing.", fields=fields if "fields" in locals() else None))
         return response("303 See Other", "", extra=[("Location", f"/#watch-{watch_id}")])
 
-    def quote_image(self, env):
+    def form_fields(self, env):
+        length = int(env.get("CONTENT_LENGTH") or "0")
+        if not 0 < length <= 16384 or env.get("CONTENT_TYPE", "").split(";")[0] != "application/x-www-form-urlencoded":
+            raise ValueError("Invalid form.")
+        form = parse_qs(env["wsgi.input"].read(length).decode(), keep_blank_values=True, max_num_fields=20)
+        return {key: values[0] for key, values in form.items()}
+
+    def account_page(self, title, body, error=""):
+        alert = f'<p role="alert" class="error">{e(error)}</p>' if error else ""
+        return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} · Price Watch</title>
+<link rel="stylesheet" href="/style.css"></head><body>
+<header class="brand"><div class="shell"><a href="/">MyVoyageBoard</a></div></header>
+<main class="shell account-page"><section class="card"><h1>{e(title)}</h1>{alert}{body}</section></main>
+</body></html>"""
+
+    def login_page(self, error=""):
+        return self.account_page("Sign in to Price Watch", """<form method="post" action="/login" class="account-form">
+<label>Username<input name="username" autocomplete="username" required maxlength="128"></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+<div><button class="primary">Sign in</button></div></form>""", error)
+
+    def join_page(self, token, error=""):
+        return self.account_page("Join Price Watch", f"""<form method="post" action="/join" class="account-form">
+<input type="hidden" name="invite" value="{e(token, quote=True)}">
+<label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="32"></label>
+<label>Password<input name="password" type="password" autocomplete="new-password" required minlength="16" maxlength="256"></label>
+<p>Choose a password with at least 16 characters.</p>
+<div><button class="primary">Create account</button></div></form>""", error)
+
+    def alert_address(self, identity):
+        if identity.id == OWNER_ID:
+            return self.store.mail_enabled
+        with self.store.connect() as db:
+            return db.execute("SELECT email FROM members WHERE id=?", (identity.id,)).fetchone()["email"]
+
+    def manage_account(self, identity, now, invite="", error=""):
+        content = f'<p>Signed in as <strong>{e(identity.username)}</strong>.</p>'
+        if identity.id == OWNER_ID:
+            with self.store.connect() as db:
+                invites = db.execute("SELECT id,expires,email FROM invitations WHERE expires>? AND "
+                                     "redeemed IS NULL AND revoked IS NULL ORDER BY id DESC", (now,)).fetchall()
+                members = db.execute("SELECT id,username,email FROM members WHERE id<>? AND active=1 ORDER BY id",
+                                     (OWNER_ID,)).fetchall()
+            if invite:
+                link = f"{self.origin}/join?invite={invite}"
+                content += (f'<label class="invite-link">Invitation link<input readonly value="{e(link, quote=True)}"></label>'
+                            '<p>Copy and send this link to one person. It expires in three days.</p>')
+            content += f"""<h2>Invite someone</h2>
+<form method="post" action="/invite" class="account-form">{self.hidden(identity)}
+<label>Email for price alerts (optional)<input type="email" name="email" maxlength="254"></label>
+<p>Price Watch creates a link for you to share. If you enter an address, quote alerts can go to that person once email is enabled.</p>
+<div><button class="primary">Create invitation</button></div></form>"""
+            if invites:
+                content += "<h2>Pending invitations</h2>"
+                for row in invites:
+                    content += (f'<form method="post" action="/revoke-invite" class="account-row">{self.hidden(identity)}'
+                                f'<input type="hidden" name="id" value="{row["id"]}"><span>'
+                                f'{e(row["email"] or "Invitation")} · Expires {time_label(row["expires"])}</span>'
+                                '<button>Revoke</button></form>')
+            if members:
+                content += "<h2>Invited accounts</h2>"
+                for row in members:
+                    content += (f'<form method="post" action="/disable-member" class="account-row">{self.hidden(identity)}'
+                                f'<input type="hidden" name="id" value="{row["id"]}"><span>{e(row["username"])}'
+                                f'{(" · " + e(row["email"])) if row["email"] else ""}</span><button>Disable access</button></form>')
+        content += (f'<form method="post" action="/logout" class="account-row">{self.hidden(identity)}'
+                    '<a href="/">Back to watches</a><button>Sign out</button></form>')
+        return self.account_page("Account", content, error)
+
+    def account_request(self, env, response, identity, now):
+        path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
+        go_home = [("Location", "/")]
+        go_account = [("Location", "/account")]
+        if method == "GET":
+            if path == "/login":
+                return response("303 See Other", "", extra=go_home) if identity else response("200 OK", self.login_page())
+            if path == "/join":
+                match = re.fullmatch(r"invite=([A-Za-z0-9_-]{43})", env.get("QUERY_STRING", ""))
+                if not match or not self.accounts.valid_invite(match[1], now):
+                    return response("404 Not Found", self.account_page("Invitation unavailable", '<a href="/login">Sign in</a>'))
+                return response("200 OK", self.join_page(match[1]))
+            if path == "/account":
+                if identity is None:
+                    return response("303 See Other", "", extra=[("Location", "/login")])
+                return response("200 OK", self.manage_account(identity, now))
+        if method != "POST" or path == "/account":
+            return response("404 Not Found", "Page not found.", "text/plain")
+        if env.get("HTTP_ORIGIN") != self.origin:
+            return response("403 Forbidden", "Origin does not match PUBLIC_ORIGIN.", "text/plain")
+        try:
+            fields = self.form_fields(env)
+        except ValueError:
+            return response("400 Bad Request", "Invalid form.", "text/plain")
+        if path in {"/login", "/join"}:
+            username, password = fields.get("username", "").strip(), fields.get("password", "")
+            if path == "/join":
+                try:
+                    account_id = self.accounts.redeem(fields.get("invite", ""), username, password, now)
+                except ValueError as error:
+                    return response("400 Bad Request", self.join_page(fields.get("invite", ""), str(error)))
+            else:
+                account_id = self.accounts.authenticate(username, password, now)
+                if account_id is None:
+                    return response("401 Unauthorized", self.login_page("Sign-in failed. Check your credentials or try again in a few minutes."))
+            if identity:
+                self.accounts.logout(identity.token)
+            token = self.accounts.create_session(account_id, now)
+            return response("303 See Other", "", extra=go_home + [("Set-Cookie", self.session_cookie(token))])
+        if identity is None or not hmac.compare_digest(fields.get("csrf", "").encode(), self.csrf_for(identity).encode()):
+            return response("403 Forbidden", "Reload Price Watch and try again.", "text/plain")
+        if path == "/logout":
+            self.accounts.logout(identity.token)
+            return response("303 See Other", "", extra=[("Location", "/login"), ("Set-Cookie", self.session_cookie(max_age=0))])
+        if identity.id != OWNER_ID:
+            return response("403 Forbidden", "Owner access is required.", "text/plain")
+        try:
+            if path == "/invite":
+                token = self.accounts.invite(now, fields.get("email", ""))
+                return response("200 OK", self.manage_account(identity, now, invite=token))
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", fields.get("id", "")):
+                raise ValueError("Choose a valid account or invitation.")
+            item_id = int(fields["id"])
+            if path == "/revoke-invite":
+                self.accounts.revoke_invite(item_id, now)
+            else:
+                self.accounts.disable_member(item_id)
+        except ValueError as error:
+            return response("400 Bad Request", self.manage_account(identity, now, error=str(error)))
+        return response("303 See Other", "", extra=go_account)
+
+    def quote_image(self, env, identity):
         token = env.get("HTTP_X_PRICEWATCH_CSRF", "").encode()
-        if env.get("HTTP_ORIGIN") != self.origin or not hmac.compare_digest(token, self.csrf.encode()):
+        if env.get("HTTP_ORIGIN") != self.origin or not hmac.compare_digest(token, self.csrf_for(identity).encode()):
             return "403 Forbidden", "Reload Price Watch before submitting a screenshot."
         if env.get("CONTENT_TYPE") != "image/png":
             return "415 Unsupported Media Type", "Use a PNG screenshot."
@@ -145,7 +272,7 @@ class Dashboard:
             if not 0 < length <= MAX_PNG_BYTES or not re.fullmatch(r"[1-9][0-9]{0,17}", watch_id):
                 raise ValueError("Choose a watch and a PNG screenshot up to 5 MB.")
             with self.store.connect() as db:
-                watch = db.execute("SELECT currency FROM watches WHERE id=?", (int(watch_id),)).fetchone()
+                watch = db.execute("SELECT currency FROM watches WHERE id=? AND owner_id=?", (int(watch_id), identity.id)).fetchone()
             if watch is None:
                 return "404 Not Found", "Watch not found."
             return "200 OK", read_png(env["wsgi.input"].read(length), watch["currency"])
@@ -154,21 +281,23 @@ class Dashboard:
         except RuntimeError as error:
             return "503 Service Unavailable", str(error)
 
-    def submit(self, path, fields):
+    def submit(self, path, fields, account_id):
         now = int(time.time())
         if path == "/add":
             with self.store.connect() as db:
                 return self.store.add(db, fields["title"], fields["url"], fields["profile"], fields["currency"],
-                                      amount(fields.get("target", "")), amount(fields.get("booked", "")), now)
+                                      amount(fields.get("target", "")), amount(fields.get("booked", "")), now, account_id)
+        if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["watch"]):
+            raise ValueError("Watch not found.")
         watch_id = int(fields["watch"])
         if path == "/prices":
             with self.store.connect() as db:
-                updated = db.execute("UPDATE watches SET target=?,booked=? WHERE id=?",
-                                     (amount(fields["target"]), amount(fields["booked"]), watch_id))
+                updated = db.execute("UPDATE watches SET target=?,booked=? WHERE id=? AND owner_id=?",
+                                     (amount(fields["target"]), amount(fields["booked"]), watch_id, account_id))
                 if not updated.rowcount:
                     raise ValueError("Watch not found.")
         elif path == "/check":
-            self.store.record(watch_id, "manual", None, now)
+            self.store.record(watch_id, "manual", None, now, account_id)
         else:
             kind = fields["result"]
             if kind not in {"total", "unavailable"} or fields.get("confirmed") != "yes":
@@ -176,20 +305,20 @@ class Dashboard:
             if kind == "unavailable" and fields["total"].strip():
                 raise ValueError("Clear the total before reporting an unavailable booking.")
             total = amount(fields["total"], required=True) if kind == "total" else None
-            self.store.record(watch_id, kind, total, now)
+            self.store.record(watch_id, kind, total, now, account_id)
         return watch_id
 
-    def hidden(self, watch=None):
-        fields = f'<input type="hidden" name="csrf" value="{self.csrf}">'
+    def hidden(self, identity, watch=None):
+        fields = f'<input type="hidden" name="csrf" value="{self.csrf_for(identity)}">'
         if watch is not None:
             fields += f'<input type="hidden" name="watch" value="{watch}">'
         return fields
 
-    def render(self, error=None, fields=None, quote_watch=None, show_add=False):
+    def render(self, identity, error=None, fields=None, quote_watch=None, show_add=False):
         fields = fields or {}
         with self.store.connect() as db:
-            watches = db.execute("SELECT * FROM watches ORDER BY id").fetchall()
-            cards = "".join(self.card(db, watch, fields if fields.get("watch") == str(watch["id"]) else {},
+            watches = db.execute("SELECT * FROM watches WHERE owner_id=? ORDER BY id", (identity.id,)).fetchall()
+            cards = "".join(self.card(db, identity, watch, fields if fields.get("watch") == str(watch["id"]) else {},
                                       show_quote=watch["id"] == quote_watch)
                             for watch in watches)
         choices = "".join(f'<option{" selected" if currency == fields.get("currency") else ""}>{currency}</option>'
@@ -200,7 +329,7 @@ class Dashboard:
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Price Watch · MyVoyageBoard</title>
 <link rel="stylesheet" href="/style.css"><script defer src="/quote.js"></script></head><body>
 <header class="brand"><div class="shell"><a href="/" aria-label="MyVoyageBoard Price Watch home">
-<span class="brand-mark" aria-hidden="true">≈</span> MyVoyageBoard</a><span>PRICE WATCH</span></div></header>
+<span class="brand-mark" aria-hidden="true">≈</span> MyVoyageBoard</a><a href="/account">Account</a></div></header>
 <main class="shell">
 <section class="hero"><div><h1>Price Watch</h1><p>{len(watches)} {"watch" if len(watches) == 1 else "watches"} · NCL quotes</p></div>
 <a class="button primary" href="/?add=1#add-watch">Add a watch</a></section>
@@ -208,7 +337,7 @@ class Dashboard:
  <a href="https://www.ncl.com/robots.txt" target="_blank" rel="noopener noreferrer">NCL robots policy ↗</a></p></details>
 {cards or '<p>No watches yet. Paste an NCL share link below to add one.</p>'}
 <details class="card add" id="add-watch"{" open" if add_open else ""}><summary>Add a watch</summary>
-<form method="post" action="/add" class="fields">{self.hidden()}
+<form method="post" action="/add" class="fields">{self.hidden(identity)}
 <label>Watch name<input name="title" required maxlength="100" value="{e(fields.get('title',''), quote=True)}" placeholder="Ship or itinerary"></label>
 <label>Currency<select name="currency">{choices}</select></label>
 <label class="wide">NCL share URL<input type="url" name="url" required maxlength="4000" value="{e(fields.get('url',''), quote=True)}"></label>
@@ -217,7 +346,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div class="wide"><button class="primary">Create watch</button></div></form></details>
 </main></body></html>"""
 
-    def card(self, db, watch, fields, show_quote=False):
+    def card(self, db, identity, watch, fields, show_quote=False):
         key, currency = watch["id"], watch["currency"]
         source = dict((key, values[0]) for key, values in parse_qs(urlsplit(watch["url"]).query).items())
         observations = db.execute(
@@ -264,10 +393,10 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         booked_field = e(fields.get("booked", decimal_value(booked)), quote=True)
         target_field = e(fields.get("target", decimal_value(watch["target"])), quote=True)
         settings = ""
-        if self.store.mail_enabled:
+        if self.store.mail_enabled and self.alert_address(identity):
             settings = f"""<details{" open" if "booked" in fields else ""}><summary>Optional watch settings</summary>
 <p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
-<form method="post" action="/prices" class="fields">{self.hidden(key)}
+<form method="post" action="/prices" class="fields">{self.hidden(identity, key)}
 <label>Target total<input name="target" inputmode="decimal" value="{target_field}"></label>
 <label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
 <div class="wide"><button>Save prices</button></div></form></details>
@@ -284,7 +413,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 {f'<dl class="metrics">{comparisons}</dl>' if comparisons else ''}
 <details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
 <summary>Manual entry</summary>
-<form method="post" action="/record" class="fields" data-quote-form>{self.hidden(key)}
+<form method="post" action="/record" class="fields" data-quote-form>{self.hidden(identity, key)}
 <p class="wide quote-status" data-screenshot-status role="status"></p>
 <dialog class="capture-dialog" data-capture-dialog aria-labelledby="capture-title-{key}">
 <div class="capture-heading"><h2 id="capture-title-{key}">Capture the NCL total</h2>

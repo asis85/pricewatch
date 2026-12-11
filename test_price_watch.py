@@ -1,6 +1,8 @@
-import base64
 import io
 import smtplib
+import sqlite3
+import time
+import re
 import struct
 import tempfile
 import unittest
@@ -9,9 +11,10 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 from wsgiref.validate import validator
 
+from accounts import COOKIE, INVITE_TTL
 from app import Dashboard, price_change, watch_description
 from quote_ocr import read_png, suggest_total
-from tracking import AQUA_URL, INTERVAL, Mailer, Store, amount, share_url
+from tracking import AQUA_URL, INTERVAL, SCHEMA, Mailer, Store, amount, share_url
 
 
 class PriceWatchTests(unittest.TestCase):
@@ -23,8 +26,15 @@ class PriceWatchTests(unittest.TestCase):
         self.origin = "https://pricewatch.myvoyageboard.net"
         self.dashboard = Dashboard(self.store, "admin", "test-password-only", self.origin)
         self.app = validator(self.dashboard)
+        now = int(time.time())
+        session = self.dashboard.accounts.create_session(1, now)
+        self.owner_cookie = f"{COOKIE}={session}"
+        self.csrf = self.csrf_for(self.owner_cookie)
 
-    def request(self, path="/", fields=None, authorised=True, origin=None, query="", png=None, token=None):
+    def csrf_for(self, cookie):
+        return self.dashboard.csrf_for(self.dashboard.accounts.identity(cookie, int(time.time())))
+
+    def request(self, path="/", fields=None, authorised=True, origin=None, query="", png=None, token=None, cookie=None, screenshot_watch="1"):
         headers = []
         body = png if png is not None else urlencode(fields or {}).encode()
         env = {
@@ -39,9 +49,9 @@ class PriceWatchTests(unittest.TestCase):
         if png is not None:
             env["CONTENT_TYPE"] = "image/png"
             env["HTTP_X_PRICEWATCH_CSRF"] = token or ""
-            env["HTTP_X_PRICEWATCH_WATCH"] = "1"
+            env["HTTP_X_PRICEWATCH_WATCH"] = screenshot_watch
         if authorised:
-            env["HTTP_AUTHORIZATION"] = "Basic " + base64.b64encode(b"admin:test-password-only").decode()
+            env["HTTP_COOKIE"] = cookie if cookie is not None else self.owner_cookie
         result = self.app(env, lambda status, response_headers, *args: headers.extend([status, response_headers]))
         try:
             return headers[0], dict(headers[1]), b"".join(result).decode()
@@ -50,10 +60,97 @@ class PriceWatchTests(unittest.TestCase):
 
     def create(self, title="Aqua <test>"):
         return self.request("/add", {
-            "csrf": self.dashboard.csrf, "title": title, "currency": "USD",
+            "csrf": self.csrf, "title": title, "currency": "USD",
             "url": AQUA_URL + "&extra=foo%2Bbar&extra=%2f", "profile": "Solo Inside / Early Advantage / no air",
             "target": "1700", "booked": "2100",
         })
+
+    def test_invitation_is_single_use_and_watches_are_private(self):
+        self.create("Owner voyage")
+        status, _, body = self.request("/invite", {"csrf": self.csrf, "email": "member@example.net"})
+        self.assertEqual(status, "200 OK")
+        invite = re.search(r"/join\?invite=([A-Za-z0-9_-]{43})", body)[1]
+        self.assertNotIn("Invitation link", self.request("/account")[2])
+        self.assertTrue(self.request("/join", query=f"invite={invite}", authorised=False)[0].startswith("200"))
+        credentials = {"username": "voyager", "password": "member-password-long"}
+        registration = dict(credentials, invite=invite)
+        status, headers, _ = self.request("/join", registration, authorised=False)
+        self.assertEqual(status, "303 See Other")
+        member_cookie = headers["Set-Cookie"].split(";")[0]
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        self.assertIn("Secure", headers["Set-Cookie"])
+        self.assertTrue(self.request("/join", registration, authorised=False)[0].startswith("400"))
+        self.assertNotIn("Owner voyage", self.request(cookie=member_cookie)[2])
+        self.assertNotIn("Invite someone", self.request("/account", cookie=member_cookie)[2])
+        member_csrf = self.csrf_for(member_cookie)
+        self.assertTrue(self.request("/invite", {"csrf": member_csrf}, cookie=member_cookie)[0].startswith("403"))
+        status, _, _ = self.request("/add", {
+            "csrf": member_csrf, "title": "Member voyage", "url": AQUA_URL,
+            "profile": "Private Solo Inside", "currency": "USD", "target": "2100",
+        }, cookie=member_cookie)
+        self.assertEqual(status, "303 See Other")
+        self.assertIn("Member voyage", self.request(cookie=member_cookie)[2])
+        self.assertNotIn("Member voyage", self.request()[2])
+        for path, fields in (
+            ("/prices", {"target": "", "booked": ""}), ("/check", {}),
+            ("/record", {"result": "total", "total": "1998.50", "confirmed": "yes"}),
+        ):
+            result = self.request(path, dict(fields, watch="1", csrf=member_csrf), cookie=member_cookie)
+            self.assertTrue(result[0].startswith("400"), path)
+        self.assertTrue(self.request("/quote-image", png=b"sample", token=member_csrf,
+                                     cookie=member_cookie)[0].startswith("404"))
+        self.assertTrue(self.request("/check", {"watch": "2", "csrf": self.csrf},
+                                     cookie=member_cookie)[0].startswith("403"))
+        result = self.request("/record", {
+            "watch": "2", "csrf": member_csrf, "result": "total", "total": "1998.50", "confirmed": "yes",
+        }, cookie=member_cookie)
+        self.assertEqual(result[0], "303 See Other")
+        with self.store.connect() as db:
+            outbox = db.execute("SELECT recipient,body FROM outbox").fetchall()
+            self.assertEqual(len(outbox), 1)
+            self.assertEqual(outbox[0]["recipient"], "member@example.net")
+            self.assertIn("Private Solo Inside", outbox[0]["body"])
+        self.assertIn("USD 1,998.50", self.request(cookie=member_cookie)[2])
+        self.assertNotIn("USD 1,998.50", self.request()[2])
+
+        self.assertEqual(self.request("/logout", {"csrf": member_csrf}, cookie=member_cookie)[0], "303 See Other")
+        self.assertTrue(self.request(cookie=member_cookie)[0].startswith("401"))
+        login = self.request("/login", credentials, authorised=False)
+        self.assertEqual(login[0], "303 See Other")
+        logged_in_again = login[1]["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.request("/disable-member", {"csrf": self.csrf, "id": "2"})[0], "303 See Other")
+        self.assertTrue(self.request(cookie=logged_in_again)[0].startswith("401"))
+        self.assertTrue(self.request("/login", credentials, authorised=False)[0].startswith("401"))
+
+    def test_owner_login_and_invitation_expiry(self):
+        self.assertTrue(self.request("/login", {"username": "admin", "password": "wrong"}, authorised=False)[0].startswith("401"))
+        login = self.request("/login", {"username": "admin", "password": "test-password-only"}, authorised=False)
+        self.assertEqual(login[0], "303 See Other")
+        self.assertIn("Invite someone", self.request("/account", cookie=login[1]["Set-Cookie"].split(";")[0])[2])
+        updated = Dashboard(self.store, "admin", "owner-password-changed", self.origin)
+        self.assertIsNone(updated.accounts.identity(self.owner_cookie, int(time.time())))
+        now = int(time.time())
+        expired = self.dashboard.accounts.invite(now - INVITE_TTL)
+        self.assertFalse(self.dashboard.accounts.valid_invite(expired, now))
+        token = self.dashboard.accounts.invite(now)
+        with self.store.connect() as db:
+            invite_id = db.execute("SELECT MAX(id) FROM invitations").fetchone()[0]
+        self.assertEqual(self.request("/revoke-invite", {"csrf": self.csrf, "id": str(invite_id)})[0], "303 See Other")
+        self.assertFalse(self.dashboard.accounts.valid_invite(token, now))
+
+    def test_existing_sqlite_watches_and_history_migrate_to_owner(self):
+        legacy = Path(self.temp.name) / "legacy.sqlite"
+        with sqlite3.connect(legacy) as db:
+            db.executescript(SCHEMA.replace(", recipient TEXT NOT NULL DEFAULT ''", ""))
+            db.execute("INSERT INTO watches VALUES(1,?,?,?,?,?,?,?)",
+                       ("Original voyage", AQUA_URL, "Solo Inside", "USD", None, None, 100))
+            db.execute("INSERT INTO history(watch_id,at,kind,amount) VALUES(1,10,'total',199850)")
+        for _ in range(2):
+            migrated = Store(legacy, seed=True)
+            with migrated.connect() as db:
+                self.assertEqual(tuple(db.execute("SELECT title,owner_id FROM watches").fetchone()), ("Original voyage", 1))
+                self.assertEqual(db.execute("SELECT count(*) FROM watches").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT amount FROM history").fetchone()[0], 199850)
 
     def test_watch_card_shows_direction_and_keeps_exact_booking_details(self):
         self.assertEqual(price_change(16900, "USD"), "Up $169.00")
@@ -121,7 +218,7 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn("img-src 'self' blob:", self.request()[1]["Content-Security-Policy"])
         with self.store.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM history").fetchone()[0], 0)
-        base = {"csrf": self.dashboard.csrf, "watch": "1"}
+        base = {"csrf": self.csrf, "watch": "1"}
         self.assertEqual(self.request("/check", base)[0], "303 See Other")
         self.assertIn("Awaiting first manual quote", self.request()[2])
         valid = dict(base, result="total", total="1998.50", confirmed="yes")
@@ -217,7 +314,7 @@ class PriceWatchTests(unittest.TestCase):
         self.create()
         url = "/quote-image"
         png = b"mock PNG"
-        token = self.dashboard.csrf
+        token = self.csrf
         self.assertTrue(self.request(url, png=png, token=token, authorised=False)[0].startswith("401"))
         self.assertTrue(self.request(url, png=png)[0].startswith("403"))
         self.assertTrue(self.request(url, png=png, token=token, origin="https://other.example")[0].startswith("403"))
@@ -230,6 +327,21 @@ class PriceWatchTests(unittest.TestCase):
             "csrf": token, "watch": "1", "result": "total", "total": suggested, "confirmed": "yes",
         })
         self.assertEqual(result, "303 See Other")
+
+    @patch("tracking.smtplib.SMTP_SSL")
+    def test_smtp_ssl_uses_member_recipient(self, smtp):
+        from unittest.mock import ANY
+        client = smtp.return_value
+        with patch.dict("os.environ", {
+            "SMTP_HOST": "mail.digitaloxide.digital", "SMTP_TLS": "ssl", "SMTP_PORT": "465",
+            "SMTP_FROM": "no_reply@digitaloxide.digital", "SMTP_TO": "owner@example.net",
+            "SMTP_USER": "no_reply@digitaloxide.digital", "SMTP_PASSWORD": "example-test-secret",
+        }):
+            Mailer().send({"subject": "Price Watch", "body": "Verified quote", "recipient": "member@example.net"})
+        smtp.assert_called_once_with("mail.digitaloxide.digital", 465, timeout=15, context=ANY)
+        message = client.send_message.call_args.args[0]
+        self.assertEqual(message["To"], "member@example.net")
+        self.assertEqual(client.send_message.call_args.kwargs["to_addrs"], ["member@example.net"])
 
     @patch("tracking.smtplib.SMTP")
     def test_smtp_tls_and_envelope(self, smtp):

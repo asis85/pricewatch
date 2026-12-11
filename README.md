@@ -1,6 +1,6 @@
 # MyVoyageBoard Price Watch
 
-A private, standalone Sea Theme dashboard for `https://pricewatch.myvoyageboard.net`. It has one owner account, a persistent SQLite database, and its own Docker service and volume. It needs no access to `myvoyageboard.com`.
+A private, standalone Sea Theme dashboard for `https://pricewatch.myvoyageboard.net`. It has an owner account, invite-only member accounts, a persistent SQLite database, and its own Docker service and volume. It needs no access to `myvoyageboard.com`.
 
 ## NCL verification · December 10, 2026
 
@@ -28,6 +28,12 @@ NCL’s [robots policy](https://www.ncl.com/robots.txt) disallows automated acce
 4. With SMTP configured, **Optional watch settings** lets you enter a target and a booked total in the same currency. Booked minus quote is a price difference and does not account for any rebooking fee. Recorded totals and lowest prices are historical observations. Each watch shows up to 30 recent quote or availability observations and 30 check events in separate panels, and charts up to 20 recent totals. SQLite retains older data.
 5. The service records the automated-pricing limitation every four hours while running, without adding a price, altering the last known total, or alerting on a failed check. The worker polls every 30 seconds and records one catch-up status after downtime. Times are displayed in UTC.
 6. With SMTP configured, later manually verified totals trigger alerts when prices rise or fall. A quote at or below target triggers a target alert on the first comparable quote or when crossing from above. One email combines reasons per quote. The dashboard shows the latest queued email’s state. Failed sends retry with backoff and stop after six attempts. A crash after the SMTP relay accepts an email can cause a duplicate on restart.
+
+## Invite someone
+
+Sign in with the same owner username and password configured in Dokploy. Open **Account → Create invitation**, optionally enter the recipient’s price-alert address, then copy and share the link yourself. Each invitation works once and expires after three days. The invitee chooses a username and password, then starts with an empty dashboard. They see only their own watches and history. The owner can revoke pending links and disable a member’s access without deleting their watches. There is no public signup or self-service password reset.
+
+On first startup after upgrading from the single-login release, SQLite assigns existing watches to the owner account. The related prices and history stay associated with those watches. Back up the volume before the upgrade. Existing owner credentials work on the new sign-in page.
 
 ## Local development
 
@@ -67,8 +73,18 @@ See the official [Compose guide](https://docs.dokploy.com/docs/core/docker-compo
 
 ### SMTP settings
 
-Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST`, `SMTP_FROM`, and a single `SMTP_TO` address to enable it. Set `SMTP_USER` and `SMTP_PASSWORD` if the relay requires authentication. `SMTP_TLS=starttls` defaults to port 587. `SMTP_TLS=ssl` defaults to port 465. Use `SMTP_PORT` for a relay’s alternate port. TLS certificates are verified. A disposable test watch can verify delivery with two manually entered test totals after deployment.
+Leave `SMTP_HOST` empty to disable email. Set `SMTP_HOST`, `SMTP_FROM`, and a single `SMTP_TO` address to enable it. Set `SMTP_USER` and `SMTP_PASSWORD` if the relay requires authentication. Keep the password in Dokploy. For the Digitaloxide mailbox, set:
+
+```dotenv
+SMTP_HOST=mail.digitaloxide.digital
+SMTP_PORT=465
+SMTP_TLS=ssl
+SMTP_USER=no_reply@digitaloxide.digital
+SMTP_FROM=no_reply@digitaloxide.digital
+```
+
+Also set `SMTP_PASSWORD` to the mailbox password and `SMTP_TO` to the owner's alert address. Member alerts use the address on their invitation. Members invited without an address can use Price Watch without email alerts. `SMTP_TLS=starttls` defaults to port 587. `SMTP_TLS=ssl` defaults to port 465. Use `SMTP_PORT` for a relay’s alternate port. TLS certificates are verified. A disposable test watch can verify delivery with two manually entered test totals after deployment.
 
 ## Verification
 
-The included tests cover raw URL round-tripping, amount validation, authentication and form protections, multi-watch workflows, SQLite persistence, unavailable and blocked states, four-hour scheduling, target and price-change alerts, SMTP TLS setup and retry behavior. Tests use a temporary database and a mock relay. The live NCL quote was verified separately in the browser. Docker, browser rendering of the dashboard, real SMTP delivery and deployment were not exercised in the build environment.
+The included tests cover owner migration, invitation expiry and revocation, account isolation, per-account email routing, raw URL round-tripping, amount validation, authentication and form protections, multi-watch workflows, SQLite persistence, unavailable and blocked states, four-hour scheduling, target and price-change alerts, SMTP TLS setup and retry behavior. Tests use a temporary database and a mock relay. The live NCL quote was verified separately in the browser. Docker, browser rendering of the dashboard, real SMTP delivery and deployment were not exercised in the build environment.

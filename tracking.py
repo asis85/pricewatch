@@ -10,6 +10,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from accounts import ACCOUNT_SCHEMA, OWNER_ID
+
 INTERVAL = 4 * 60 * 60
 BLOCKED = "Automated pricing unavailable"
 BLOCK_REASON = "NCL’s robots policy disallows automated access to the Vacation Builder. Review the booking in your browser."
@@ -30,7 +32,7 @@ CREATE INDEX IF NOT EXISTS watch_history ON history(watch_id, id DESC);
 CREATE TABLE IF NOT EXISTS outbox (
  id INTEGER PRIMARY KEY, watch_id INTEGER NOT NULL REFERENCES watches(id),
  subject TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
- attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL, sent_at INTEGER
+ attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL, sent_at INTEGER, recipient TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -76,7 +78,13 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + ACCOUNT_SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            if "owner_id" not in {column["name"] for column in db.execute("PRAGMA table_info(watches)")}:
+                db.execute("ALTER TABLE watches ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 1")
+            if "recipient" not in {column["name"] for column in db.execute("PRAGMA table_info(outbox)")}:
+                db.execute("ALTER TABLE outbox ADD COLUMN recipient TEXT NOT NULL DEFAULT ''")
+            db.execute("CREATE INDEX IF NOT EXISTS watch_owner ON watches(owner_id, id)")
             if seed and not db.execute("SELECT 1 FROM watches LIMIT 1").fetchone():
                 self.add(db, "Norwegian Aqua", AQUA_URL, AQUA_PROFILE, "USD", None, None, int(time.time()))
 
@@ -91,14 +99,14 @@ class Store:
         finally:
             db.close()
 
-    def add(self, db, title, url, profile, currency, target, booked, now):
+    def add(self, db, title, url, profile, currency, target, booked, now, owner_id=OWNER_ID):
         if not title.strip() or len(title) > 100 or not profile.strip() or len(profile) > 300:
             raise ValueError("Enter a name and comparison details within the field limits.")
         if currency not in {"USD", "CAD", "EUR", "GBP", "AUD", "NZD"}:
             raise ValueError("Choose a supported currency.")
         result = db.execute(
-            "INSERT INTO watches(title,url,profile,currency,target,booked,next_check) VALUES(?,?,?,?,?,?,?)",
-            (title.strip(), share_url(url), profile.strip(), currency, target, booked, now + INTERVAL),
+            "INSERT INTO watches(title,url,profile,currency,target,booked,next_check,owner_id) VALUES(?,?,?,?,?,?,?,?)",
+            (title.strip(), share_url(url), profile.strip(), currency, target, booked, now + INTERVAL, owner_id),
         )
         return result.lastrowid
 
@@ -110,14 +118,14 @@ class Store:
                            [(row["id"], now) for row in due])
             db.execute("UPDATE watches SET next_check=? WHERE next_check<=?", (now + INTERVAL, now))
 
-    def record(self, watch_id, kind, cents, now):
+    def record(self, watch_id, kind, cents, now, owner_id=OWNER_ID):
         if kind not in {"total", "unavailable", "manual"} or (
             kind == "total" and (type(cents) is not int or cents <= 0)
         ) or (kind != "total" and cents is not None):
             raise ValueError("Invalid check result.")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            watch = db.execute("SELECT * FROM watches WHERE id=?", (watch_id,)).fetchone()
+            watch = db.execute("SELECT * FROM watches WHERE id=? AND owner_id=?", (watch_id, owner_id)).fetchone()
             if watch is None:
                 raise ValueError("Watch not found.")
             previous = db.execute(
@@ -128,6 +136,12 @@ class Store:
                        (watch_id, now, kind, cents))
             if kind != "total" or not self.mail_enabled:
                 return
+            recipient = ""
+            if owner_id != OWNER_ID:
+                member = db.execute("SELECT email FROM members WHERE id=? AND active=1", (owner_id,)).fetchone()
+                if not member or not member["email"]:
+                    return
+                recipient = member["email"]
             old = previous["amount"] if previous else None
             target = watch["target"]
             reasons = []
@@ -141,8 +155,8 @@ class Store:
                         f"Manually verified total: {money(cents, currency)}\n"
                         f"Previous: {money(old, currency)}\nTarget: {money(target, currency)}\n"
                         f"Booked: {money(watch['booked'], currency)}\n\n{watch['url']}\n")
-                db.execute("INSERT INTO outbox(watch_id,subject,body,retry_at) VALUES(?,?,?,?)",
-                           (watch_id, "Price Watch | " + " · ".join(reasons), body, now))
+                db.execute("INSERT INTO outbox(watch_id,subject,body,retry_at,recipient) VALUES(?,?,?,?,?)",
+                           (watch_id, "Price Watch | " + " · ".join(reasons), body, now, recipient))
 
     def deliver(self, send, now):
         # One scheduler process per deployment. A relay acknowledgement can precede a crash.
@@ -182,7 +196,8 @@ class Mailer:
         message = EmailMessage()
         message["Subject"] = row["subject"]
         message["From"] = self.sender
-        message["To"] = self.recipient
+        recipient = (row["recipient"] if "recipient" in row.keys() else "") or self.recipient
+        message["To"] = recipient
         message.set_content(row["body"])
         context = ssl.create_default_context()
         if self.mode == "ssl":
@@ -194,4 +209,4 @@ class Mailer:
                 client.starttls(context=context)
             if self.user:
                 client.login(self.user, self.password)
-            client.send_message(message, from_addr=self.sender, to_addrs=[self.recipient])
+            client.send_message(message, from_addr=self.sender, to_addrs=[recipient])
