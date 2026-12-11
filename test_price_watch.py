@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 from wsgiref.validate import validator
 
-from app import Dashboard
+from app import Dashboard, price_change, watch_description
 from quote_ocr import read_png, suggest_total
 from tracking import AQUA_URL, INTERVAL, Mailer, Store, amount, share_url
 
@@ -54,6 +54,20 @@ class PriceWatchTests(unittest.TestCase):
             "url": AQUA_URL + "&extra=foo%2Bbar&extra=%2f", "profile": "Solo Inside / Early Advantage / no air",
             "target": "1700", "booked": "2100",
         })
+
+    def test_watch_card_shows_direction_and_keeps_exact_booking_details(self):
+        self.assertEqual(price_change(16900, "USD"), "Up $169.00")
+        self.assertEqual(price_change(-16900, "USD"), "Down $169.00")
+        self.assertEqual(price_change(-16900, "CAD"), "Down CAD 169.00")
+        self.assertEqual(price_change(0, "USD"), "No change")
+        self.assertIsNone(price_change(None, "USD"))
+
+        details = "Nov 21–28, 2027 · Solo Inside · Early Advantage · Free at Sea · No air"
+        profile = f"Norwegian Aqua · 1 guest · Nov-2027 · {details}"
+        self.assertEqual(watch_description(profile, "Norwegian Aqua", "1", "Nov-2027"), details)
+        self.assertEqual(watch_description("Booked a cabin for 1 guest", "Aqua", "1", ""),
+                         "Booked a cabin for 1 guest")
+        self.assertEqual(watch_description("Aqua · 2 guests", "Aqua", "1", ""), "2 guests")
 
     def test_url_and_amount_validation(self):
         raw = AQUA_URL + "&extra=foo%2Bbar&extra=%2f"
@@ -117,6 +131,7 @@ class PriceWatchTests(unittest.TestCase):
         dashboard = self.request()[2]
         self.assertIn("USD 1,690.00", dashboard)
         self.assertIn("USD 410.00", dashboard)
+        self.assertIn("Down $308.50", dashboard)
         self.assertIn("Aqua &lt;test&gt;", dashboard)
         self.assertNotIn("Aqua <test>", dashboard)
         self.assertIn("Second voyage", dashboard)

@@ -31,6 +31,24 @@ def decimal_value(cents):
     return "" if cents is None else f"{cents / 100:.2f}"
 
 
+def price_change(cents, currency):
+    if cents is None:
+        return None
+    if cents == 0:
+        return "No change"
+    direction = "Up" if cents > 0 else "Down"
+    change = f"${abs(cents) / 100:,.2f}" if currency == "USD" else money(abs(cents), currency)
+    return f"{direction} {change}"
+
+
+def watch_description(profile, title, guests, month):
+    if "·" not in profile:
+        return profile
+    repeated = {title.strip().casefold(), f"{guests} guest", f"{guests} guests", month.casefold()}
+    return " · ".join(part for part in (item.strip() for item in profile.split("·"))
+                      if part and part.casefold() not in repeated)
+
+
 def history_chart(totals, currency):
     if len(totals) < 2:
         return ""
@@ -226,11 +244,15 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         if latest_observation and latest_observation["kind"] == "unavailable":
             savings = None
         comparisons = "".join(
-            f"<div><dt>{label}</dt><dd>{money(value, currency)}</dd></div>"
-            for label, value in (("Lowest recorded", lowest if len(quotes) > 1 else None),
-                                 ("Change since last quote", delta), ("Booked minus quote", savings))
+            f"<div><dt>{label}</dt><dd>{value}</dd></div>"
+            for label, value in (
+                ("Lowest recorded", money(lowest, currency) if len(quotes) > 1 else None),
+                ("Change since last quote", price_change(delta, currency)),
+                ("Booked minus quote", money(savings, currency) if savings is not None else None),
+            )
             if value is not None
         )
+        description = watch_description(watch["profile"], watch["title"], source["guests"], source.get("dates", ""))
         table = "".join(
             f"<tr><td>{time_label(row['at'])}</td><td>{LABELS[row['kind']]}</td>"
             f"<td>{money(row['amount'], currency)}</td></tr>" for row in observations
@@ -253,7 +275,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         return f"""<article class="card" id="watch-{key}"><header class="card-top">
 <p class="metadata">NCL · {e(source['guests'])} {"guest" if source['guests'] == "1" else "guests"}
  · {e(source['stateroomTypeCode'])} {(' · ' + e(source['dates'])) if 'dates' in source else ''}</p>
-<h3>{e(watch['title'])}</h3><p>{e(watch['profile'])}</p></header>
+<h3>{e(watch['title'])}</h3>{f"<p>{e(description)}</p>" if description else ""}</header>
 <div class="quote-overview">
 <div><p class="metadata">Last verified total</p><p class="verified-total">{money(current,currency)}</p>
 <p class="metadata">{quote_status}</p></div>
