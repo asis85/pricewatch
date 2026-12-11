@@ -22,11 +22,11 @@ CREATE TABLE IF NOT EXISTS members (
  id INTEGER PRIMARY KEY,
  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
  salt BLOB NOT NULL, password_hash BLOB NOT NULL,
- active INTEGER NOT NULL DEFAULT 1, email TEXT NOT NULL DEFAULT ''
+ active INTEGER NOT NULL DEFAULT 1, email TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS invitations (
  id INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE,
- expires INTEGER NOT NULL, redeemed INTEGER, revoked INTEGER, email TEXT NOT NULL DEFAULT ''
+ expires INTEGER NOT NULL, redeemed INTEGER, revoked INTEGER, email TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sessions (
  digest TEXT PRIMARY KEY, account_id INTEGER NOT NULL, expires INTEGER NOT NULL
@@ -125,13 +125,16 @@ class Accounts:
         with self.store.connect() as db:
             db.execute("DELETE FROM sessions WHERE digest IN (?,?)", (digest(token), self.owner_session_digest(token)))
 
-    def invite(self, now, email=""):
+    def invite(self, now, email="", display_name=""):
         email = email.strip()
+        display_name = display_name.strip()
+        if len(display_name) > 80 or any(ord(char) < 32 or ord(char) == 127 for char in display_name):
+            raise ValueError("Enter a name up to 80 characters.")
         if email and (len(email) > 254 or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", email)):
             raise ValueError("Enter one email address for this invitation.")
         token = secrets.token_urlsafe(32)
         with self.store.connect() as db:
-            db.execute("INSERT INTO invitations(digest,expires,email) VALUES(?,?,?)", (digest(token), now + INVITE_TTL, email))
+            db.execute("INSERT INTO invitations(digest,expires,email,display_name) VALUES(?,?,?,?)", (digest(token), now + INVITE_TTL, email, display_name))
         return token
 
     def valid_invite(self, token, now):
@@ -161,9 +164,9 @@ class Accounts:
                 )
                 if not used.rowcount:
                     raise ValueError("This invitation is invalid, expired, or already used.")
-                email = db.execute("SELECT email FROM invitations WHERE digest=?", (digest(token),)).fetchone()["email"]
-                return db.execute("INSERT INTO members(username,salt,password_hash,email) VALUES(?,?,?,?)",
-                                  (username, salt, hashed, email)).lastrowid
+                invite = db.execute("SELECT email,display_name FROM invitations WHERE digest=?", (digest(token),)).fetchone()
+                return db.execute("INSERT INTO members(username,salt,password_hash,email,display_name) VALUES(?,?,?,?,?)",
+                                  (username, salt, hashed, invite["email"], invite["display_name"])).lastrowid
         except sqlite3.IntegrityError:
             raise ValueError("Choose a different username.") from None
 

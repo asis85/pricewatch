@@ -25,3 +25,5 @@ main.shell{padding-bottom:2rem}.hero{margin-top:1rem;padding:clamp(1rem,3vw,1.8r
 .add{margin-top:.75rem}.add>summary{font-size:1.1rem}.quote-status:empty{display:none}.check-activity{font-size:.87rem;color:var(--muted)}.check-activity ul{padding-left:1.25rem;margin:.25rem 0}
 
 .account-page{max-width:39rem;padding-top:1.25rem}.account-page h1{font-size:clamp(1.8rem,5vw,2.5rem);letter-spacing:-.04em;margin-bottom:1rem}.account-page h2{margin-top:1.2rem}.account-form{display:grid;gap:.65rem}.account-form label,.invite-link{display:grid;gap:.3rem;font-weight:650}.account-form p{color:var(--muted);margin:0}.account-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;margin-top:.7rem}.account-row span{overflow-wrap:anywhere}
+
+.brand-nav{display:flex;align-items:center;gap:.9rem;font-size:.9rem}.brand-nav a:hover,.brand-nav a:focus-visible{text-decoration:underline}

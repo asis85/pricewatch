@@ -85,6 +85,9 @@ class Store:
                 db.execute("ALTER TABLE watches ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 1")
             if "recipient" not in {column["name"] for column in db.execute("PRAGMA table_info(outbox)")}:
                 db.execute("ALTER TABLE outbox ADD COLUMN recipient TEXT NOT NULL DEFAULT ''")
+            for table in ("invitations", "members"):
+                if "display_name" not in {column["name"] for column in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE INDEX IF NOT EXISTS watch_owner ON watches(owner_id, id)")
             if seed and not db.execute("SELECT 1 FROM watches LIMIT 1").fetchone():
                 self.add(db, "Norwegian Aqua", AQUA_URL, AQUA_PROFILE, "USD", None, None, int(time.time()))

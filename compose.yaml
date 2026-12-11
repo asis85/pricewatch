@@ -6,7 +6,7 @@ services:
     expose:
       - "8080"
     environment:
-      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_USER: ${ADMIN_USER:-asis85}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://pricewatch.myvoyageboard.net}
       SEED_AQUA: ${SEED_AQUA:-1}

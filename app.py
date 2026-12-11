@@ -104,7 +104,7 @@ class Dashboard:
             return response("200 OK", CSS, "text/css; charset=utf-8")
         now = int(time.time())
         identity = self.accounts.identity(env.get("HTTP_COOKIE", ""), now)
-        if path in {"/login", "/join", "/account", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
+        if path in {"/login", "/join", "/account", "/admin", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
             return self.account_request(env, response, identity, now)
         if identity is None:
             return response("401 Unauthorized", self.login_page())
@@ -167,49 +167,59 @@ class Dashboard:
         with self.store.connect() as db:
             return db.execute("SELECT email FROM members WHERE id=?", (identity.id,)).fetchone()["email"]
 
-    def manage_account(self, identity, now, invite="", error="", sent_to=""):
-        content = f'<p>Signed in as <strong>{e(identity.username)}</strong>.</p>'
-        if identity.id == OWNER_ID:
-            with self.store.connect() as db:
-                invites = db.execute("SELECT id,expires,email FROM invitations WHERE expires>? AND "
-                                     "redeemed IS NULL AND revoked IS NULL ORDER BY id DESC", (now,)).fetchall()
-                members = db.execute("SELECT id,username,email FROM members WHERE id<>? AND active=1 ORDER BY id",
-                                     (OWNER_ID,)).fetchall()
-            if invite:
-                link = f"{self.origin}/join?invite={invite}"
-                if sent_to:
-                    content += f'<p role="status">Invitation sent to <strong>{e(sent_to)}</strong>.</p>'
-                content += (f'<label class="invite-link">Invitation link<input readonly value="{e(link, quote=True)}"></label>'
-                            '<p>This link expires in three days and works once.</p>')
-            instructions = ("Enter their email to send the invitation and enable their price alerts. "
-                            "Leave it blank to copy and share a link yourself." if self.mailer else
-                            "Copy the link to share it. You can include an address for alerts once email is configured.")
-            content += f"""<h2>Invite someone</h2>
+    def manage_account(self, identity):
+        admin_link = '<a href="/admin">Admin</a>' if identity.id == OWNER_ID else ""
+        return self.account_page("Account", f'<p>Signed in as <strong>{e(identity.username)}</strong>.</p>'
+                                 f'<form method="post" action="/logout" class="account-row">{self.hidden(identity)}'
+                                 f'<a href="/">Back to watches</a>{admin_link}<button>Sign out</button></form>')
+
+    def manage_admin(self, identity, now, invite="", error="", sent_to="", name="", email=""):
+        with self.store.connect() as db:
+            invites = db.execute(
+                "SELECT id,expires,email,display_name FROM invitations WHERE expires>? "
+                "AND redeemed IS NULL AND revoked IS NULL ORDER BY id DESC", (now,),
+            ).fetchall()
+            members = db.execute(
+                "SELECT id,username,email,display_name FROM members WHERE id<>? AND active=1 ORDER BY id",
+                (OWNER_ID,),
+            ).fetchall()
+        content = '<p><a href="/">Back to watches</a> · <a href="/account">Account</a></p>'
+        if invite:
+            link = f"{self.origin}/join?invite={invite}"
+            if sent_to:
+                content += f'<p role="status">Invitation sent to <strong>{e(sent_to)}</strong>.</p>'
+            content += (f'<label class="invite-link">Invitation link<input readonly value="{e(link, quote=True)}"></label>'
+                        '<p>This link expires in three days and works once.</p>')
+        instructions = ("Price Watch emails a one-time account setup link to this address."
+                        if self.mailer else
+                        "Email is unavailable. You can create an invitation and share the setup link yourself.")
+        button = "Send invitation" if self.mailer else "Create invitation"
+        content += f"""<h2>Invite a user</h2>
 <form method="post" action="/invite" class="account-form">{self.hidden(identity)}
-<label>Invitee email (optional)<input type="email" name="email" maxlength="254"></label>
+<label>Name<input name="name" autocomplete="off" required maxlength="80" value="{e(name, quote=True)}"></label>
+<label>Email<input type="email" name="email" autocomplete="off" required maxlength="254" value="{e(email, quote=True)}"></label>
 <p>{instructions}</p>
-<div><button class="primary">Create invitation</button></div></form>"""
-            if invites:
-                content += "<h2>Pending invitations</h2>"
-                for row in invites:
-                    content += (f'<form method="post" action="/revoke-invite" class="account-row">{self.hidden(identity)}'
-                                f'<input type="hidden" name="id" value="{row["id"]}"><span>'
-                                f'{e(row["email"] or "Invitation")} · Expires {time_label(row["expires"])}</span>'
-                                '<button>Revoke</button></form>')
-            if members:
-                content += "<h2>Invited accounts</h2>"
-                for row in members:
-                    content += (f'<form method="post" action="/disable-member" class="account-row">{self.hidden(identity)}'
-                                f'<input type="hidden" name="id" value="{row["id"]}"><span>{e(row["username"])}'
-                                f'{(" · " + e(row["email"])) if row["email"] else ""}</span><button>Disable access</button></form>')
-        content += (f'<form method="post" action="/logout" class="account-row">{self.hidden(identity)}'
-                    '<a href="/">Back to watches</a><button>Sign out</button></form>')
-        return self.account_page("Account", content, error)
+<div><button class="primary">{button}</button></div></form>"""
+        if invites:
+            content += "<h2>Pending invitations</h2>"
+            for row in invites:
+                label = " · ".join(filter(None, (row["display_name"], row["email"]))) or "Invitation"
+                content += (f'<form method="post" action="/revoke-invite" class="account-row">{self.hidden(identity)}'
+                            f'<input type="hidden" name="id" value="{row["id"]}"><span>'
+                            f'{e(label)} · Expires {time_label(row["expires"])}</span><button>Revoke</button></form>')
+        if members:
+            content += "<h2>Invited accounts</h2>"
+            for row in members:
+                label = " · ".join(filter(None, (row["display_name"], row["username"], row["email"])))
+                content += (f'<form method="post" action="/disable-member" class="account-row">{self.hidden(identity)}'
+                            f'<input type="hidden" name="id" value="{row["id"]}"><span>{e(label)}</span>'
+                            '<button>Disable access</button></form>')
+        return self.account_page("Admin", content, error)
 
     def account_request(self, env, response, identity, now):
         path, method = env["PATH_INFO"], env["REQUEST_METHOD"]
         go_home = [("Location", "/")]
-        go_account = [("Location", "/account")]
+        go_admin = [("Location", "/admin")]
         if method == "GET":
             if path == "/login":
                 return response("303 See Other", "", extra=go_home) if identity else response("200 OK", self.login_page())
@@ -218,11 +228,15 @@ class Dashboard:
                 if not match or not self.accounts.valid_invite(match[1], now):
                     return response("404 Not Found", self.account_page("Invitation unavailable", '<a href="/login">Sign in</a>'))
                 return response("200 OK", self.join_page(match[1]))
-            if path == "/account":
+            if path in {"/account", "/admin"}:
                 if identity is None:
                     return response("303 See Other", "", extra=[("Location", "/login")])
-                return response("200 OK", self.manage_account(identity, now))
-        if method != "POST" or path == "/account":
+                if path == "/account":
+                    return response("200 OK", self.manage_account(identity))
+                if identity.id != OWNER_ID:
+                    return response("403 Forbidden", "Owner access is required.", "text/plain")
+                return response("200 OK", self.manage_admin(identity, now))
+        if method != "POST" or path in {"/account", "/admin"}:
             return response("404 Not Found", "Page not found.", "text/plain")
         if env.get("HTTP_ORIGIN") != self.origin:
             return response("403 Forbidden", "Origin does not match PUBLIC_ORIGIN.", "text/plain")
@@ -252,10 +266,13 @@ class Dashboard:
             return response("303 See Other", "", extra=[("Location", "/login"), ("Set-Cookie", self.session_cookie(max_age=0))])
         if identity.id != OWNER_ID:
             return response("403 Forbidden", "Owner access is required.", "text/plain")
+        name = fields.get("name", "").strip()
+        recipient = fields.get("email", "").strip()
         try:
             if path == "/invite":
-                recipient = fields.get("email", "").strip()
-                token = self.accounts.invite(now, recipient)
+                if not name or not recipient:
+                    raise ValueError("Enter the invitee’s name and email address.")
+                token = self.accounts.invite(now, recipient, name)
                 sent_to = ""
                 error = ""
                 if self.mailer and recipient:
@@ -264,7 +281,7 @@ class Dashboard:
                             "recipient": recipient,
                             "subject": "Your invitation to MyVoyageBoard Price Watch",
                             "body": (
-                                "You have been invited to MyVoyageBoard Price Watch.\n\n"
+                                f"Hi {name},\n\nYou have been invited to MyVoyageBoard Price Watch.\n\n"
                                 f"Create your private account: {self.origin}/join?invite={token}\n\n"
                                 "This link expires in three days and works once. "
                                 "Price alerts for your watches will go to this address.\n"
@@ -273,7 +290,7 @@ class Dashboard:
                         sent_to = recipient
                     except (OSError, smtplib.SMTPException):
                         error = "Email delivery could not be confirmed. You can copy the invitation link below."
-                return response("200 OK", self.manage_account(identity, now, invite=token, error=error, sent_to=sent_to))
+                return response("200 OK", self.manage_admin(identity, now, invite=token, error=error, sent_to=sent_to))
             if not re.fullmatch(r"[1-9][0-9]{0,17}", fields.get("id", "")):
                 raise ValueError("Choose a valid account or invitation.")
             item_id = int(fields["id"])
@@ -282,8 +299,8 @@ class Dashboard:
             else:
                 self.accounts.disable_member(item_id)
         except ValueError as error:
-            return response("400 Bad Request", self.manage_account(identity, now, error=str(error)))
-        return response("303 See Other", "", extra=go_account)
+            return response("400 Bad Request", self.manage_admin(identity, now, error=str(error), name=name[:80], email=recipient[:254]))
+        return response("303 See Other", "", extra=go_admin)
 
     def quote_image(self, env, identity):
         token = env.get("HTTP_X_PRICEWATCH_CSRF", "").encode()
@@ -350,11 +367,12 @@ class Dashboard:
                           for currency in CURRENCIES)
         alert = f'<p role="alert" class="error">{e(error)}</p>' if error else ""
         add_open = show_add or not watches or "title" in fields
+        admin_link = '<a href="/admin">Admin</a>' if identity.id == OWNER_ID else ""
         return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Price Watch · MyVoyageBoard</title>
 <link rel="stylesheet" href="/style.css"><script defer src="/quote.js"></script></head><body>
 <header class="brand"><div class="shell"><a href="/" aria-label="MyVoyageBoard Price Watch home">
-<span class="brand-mark" aria-hidden="true">≈</span> MyVoyageBoard</a><a href="/account">Account</a></div></header>
+<span class="brand-mark" aria-hidden="true">≈</span> MyVoyageBoard</a><nav class="brand-nav" aria-label="Account navigation">{admin_link}<a href="/account">Account</a></nav></div></header>
 <main class="shell">
 <section class="hero"><div><h1>Price Watch</h1><p>{len(watches)} {"watch" if len(watches) == 1 else "watches"} · NCL quotes</p></div>
 <a class="button primary" href="/?add=1#add-watch">Add a watch</a></section>
@@ -484,7 +502,7 @@ def make_dashboard():
     mail = Mailer()
     store = Store(os.getenv("DB_PATH", "data/price-watch.sqlite3"), bool(mail.host),
                   os.getenv("SEED_AQUA", "1") == "1", owner_mail_enabled=bool(mail.recipient))
-    dashboard = Dashboard(store, os.getenv("ADMIN_USER", "admin"), os.environ["ADMIN_PASSWORD"],
+    dashboard = Dashboard(store, os.getenv("ADMIN_USER", "asis85"), os.environ["ADMIN_PASSWORD"],
                           os.getenv("PUBLIC_ORIGIN", "http://127.0.0.1:8080"), mailer=mail if mail.host else None)
 
     def scheduler():

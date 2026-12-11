@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 from wsgiref.validate import validator
 
-from accounts import COOKIE, INVITE_TTL
+from accounts import ACCOUNT_SCHEMA, COOKIE, INVITE_TTL
 from app import Dashboard, price_change, watch_description
 from quote_ocr import read_png, suggest_total
 from tracking import AQUA_URL, INTERVAL, SCHEMA, Mailer, Store, amount, share_url
@@ -67,10 +67,11 @@ class PriceWatchTests(unittest.TestCase):
 
     def test_invitation_is_single_use_and_watches_are_private(self):
         self.create("Owner voyage")
-        status, _, body = self.request("/invite", {"csrf": self.csrf, "email": "member@example.net"})
+        status, _, body = self.request("/invite", {"csrf": self.csrf, "name": "Member Person", "email": "member@example.net"})
         self.assertEqual(status, "200 OK")
         invite = re.search(r"/join\?invite=([A-Za-z0-9_-]{43})", body)[1]
-        self.assertNotIn("Invitation link", self.request("/account")[2])
+        self.assertNotIn("Invitation link", self.request("/admin")[2])
+        self.assertIn('>Admin</a>', self.request()[2])
         self.assertTrue(self.request("/join", query=f"invite={invite}", authorised=False)[0].startswith("200"))
         credentials = {"username": "voyager", "password": "member-password-long"}
         registration = dict(credentials, invite=invite)
@@ -81,7 +82,8 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn("Secure", headers["Set-Cookie"])
         self.assertTrue(self.request("/join", registration, authorised=False)[0].startswith("400"))
         self.assertNotIn("Owner voyage", self.request(cookie=member_cookie)[2])
-        self.assertNotIn("Invite someone", self.request("/account", cookie=member_cookie)[2])
+        self.assertNotIn('>Admin</a>', self.request(cookie=member_cookie)[2])
+        self.assertTrue(self.request("/admin", cookie=member_cookie)[0].startswith("403"))
         member_csrf = self.csrf_for(member_cookie)
         self.assertTrue(self.request("/invite", {"csrf": member_csrf}, cookie=member_cookie)[0].startswith("403"))
         status, _, _ = self.request("/add", {
@@ -110,6 +112,7 @@ class PriceWatchTests(unittest.TestCase):
             self.assertEqual(len(outbox), 1)
             self.assertEqual(outbox[0]["recipient"], "member@example.net")
             self.assertIn("Private Solo Inside", outbox[0]["body"])
+            self.assertEqual(db.execute("SELECT display_name FROM members WHERE id=2").fetchone()[0], "Member Person")
         self.assertIn("USD 1,998.50", self.request(cookie=member_cookie)[2])
         self.assertNotIn("USD 1,998.50", self.request()[2])
 
@@ -126,19 +129,22 @@ class PriceWatchTests(unittest.TestCase):
         mailer = Mock()
         self.dashboard.mailer = mailer
         self.store.owner_mail_enabled = False
-        invite_form = {"csrf": self.csrf, "email": "friend@example.net"}
+        invite_form = {"csrf": self.csrf, "name": "Aqua Friend", "email": "friend@example.net"}
         status, _, html = self.request("/invite", invite_form)
         self.assertEqual(status, "200 OK")
         self.assertIn("Invitation sent to <strong>friend@example.net</strong>", html)
         message = mailer.send.call_args.args[0]
         self.assertEqual(message["recipient"], "friend@example.net")
+        self.assertIn("Hi Aqua Friend,", message["body"])
+        self.assertIn("Send invitation", html)
         link = re.search(r"https://[^\s]+/join\?invite=[A-Za-z0-9_-]{43}", message["body"])[0]
         self.assertIn(link, html)
         self.assertEqual(self.request("/join", query=link.split("?")[1], authorised=False)[0], "200 OK")
 
         mailer.send.reset_mock()
         self.assertTrue(self.request("/invite", dict(invite_form, email="bad@example.net,other@example.net"))[0].startswith("400"))
-        self.request("/invite", dict(invite_form, email=""))
+        self.assertTrue(self.request("/invite", dict(invite_form, email=""))[0].startswith("400"))
+        self.assertTrue(self.request("/invite", dict(invite_form, name=""))[0].startswith("400"))
         mailer.send.assert_not_called()
 
         mailer.send.side_effect = smtplib.SMTPServerDisconnected()
@@ -151,7 +157,7 @@ class PriceWatchTests(unittest.TestCase):
         self.assertTrue(self.request("/login", {"username": "admin", "password": "wrong"}, authorised=False)[0].startswith("401"))
         login = self.request("/login", {"username": "admin", "password": "test-password-only"}, authorised=False)
         self.assertEqual(login[0], "303 See Other")
-        self.assertIn("Invite someone", self.request("/account", cookie=login[1]["Set-Cookie"].split(";")[0])[2])
+        self.assertIn("Invite a user", self.request("/admin", cookie=login[1]["Set-Cookie"].split(";")[0])[2])
         updated = Dashboard(self.store, "admin", "owner-password-changed", self.origin)
         self.assertIsNone(updated.accounts.identity(self.owner_cookie, int(time.time())))
         now = int(time.time())
@@ -166,7 +172,9 @@ class PriceWatchTests(unittest.TestCase):
     def test_existing_sqlite_watches_and_history_migrate_to_owner(self):
         legacy = Path(self.temp.name) / "legacy.sqlite"
         with sqlite3.connect(legacy) as db:
-            db.executescript(SCHEMA.replace(", recipient TEXT NOT NULL DEFAULT ''", ""))
+            db.executescript(SCHEMA.replace(", recipient TEXT NOT NULL DEFAULT ''", "")
+                             + ACCOUNT_SCHEMA.replace(", display_name TEXT NOT NULL DEFAULT ''", ""))
+            db.execute("INSERT INTO members(username,salt,password_hash,email) VALUES('existing',X'00',X'00','old@example.net')")
             db.execute("INSERT INTO watches VALUES(1,?,?,?,?,?,?,?)",
                        ("Original voyage", AQUA_URL, "Solo Inside", "USD", None, None, 100))
             db.execute("INSERT INTO history(watch_id,at,kind,amount) VALUES(1,10,'total',199850)")
@@ -176,6 +184,8 @@ class PriceWatchTests(unittest.TestCase):
                 self.assertEqual(tuple(db.execute("SELECT title,owner_id FROM watches").fetchone()), ("Original voyage", 1))
                 self.assertEqual(db.execute("SELECT count(*) FROM watches").fetchone()[0], 1)
                 self.assertEqual(db.execute("SELECT amount FROM history").fetchone()[0], 199850)
+                existing = db.execute("SELECT email,display_name FROM members WHERE username='existing'").fetchone()
+                self.assertEqual(tuple(existing), ("old@example.net", ""))
 
     def test_watch_card_shows_direction_and_keeps_exact_booking_details(self):
         self.assertEqual(price_change(16900, "USD"), "Up $169.00")
