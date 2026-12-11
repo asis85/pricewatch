@@ -84,6 +84,7 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn('id="quote-2" open', quote_view)
         self.assertNotIn('id="quote-1" open', quote_view)
         self.assertIn('data-start-price-check>Start price check', quote_view)
+        self.assertNotIn('>Open on NCL', quote_view)
         self.assertNotIn('type="file"', quote_view)
         self.assertIn('>Check price</a>', quote_view)
         self.assertIn('<summary>Quote history</summary>', quote_view)

@@ -250,11 +250,10 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
 <div class="wide"><button>Save prices</button></div></form></details>
 """
-        return f"""<article class="card" id="watch-{key}"><div class="card-top">
-<div><p class="metadata">NCL · {e(source['guests'])} {"guest" if source['guests'] == "1" else "guests"}
+        return f"""<article class="card" id="watch-{key}"><header class="card-top">
+<p class="metadata">NCL · {e(source['guests'])} {"guest" if source['guests'] == "1" else "guests"}
  · {e(source['stateroomTypeCode'])} {(' · ' + e(source['dates'])) if 'dates' in source else ''}</p>
-<h3>{e(watch['title'])}</h3><p>{e(watch['profile'])}</p></div>
-<a class="button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open on NCL ↗</a></div>
+<h3>{e(watch['title'])}</h3><p>{e(watch['profile'])}</p></header>
 <div class="quote-overview">
 <div><p class="metadata">Last verified total</p><p class="verified-total">{money(current,currency)}</p>
 <p class="metadata">{quote_status}</p></div>
