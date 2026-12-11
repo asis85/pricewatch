@@ -119,7 +119,7 @@ class Dashboard:
             query = env.get("QUERY_STRING", "")
             selected = re.fullmatch(r"quote=([1-9][0-9]{0,18})", query)
             return response("200 OK", self.render(identity, quote_watch=int(selected[1]) if selected else None, show_add=query == "add=1"))
-        if method != "POST" or path not in {"/add", "/check", "/record", "/prices"}:
+        if method != "POST" or path not in {"/add", "/check", "/record", "/prices", "/reminder"}:
             return response("404 Not Found", "Page not found.", "text/plain")
         if env.get("HTTP_ORIGIN") != self.origin:
             return response("403 Forbidden", "Origin does not match PUBLIC_ORIGIN.", "text/plain")
@@ -168,6 +168,15 @@ class Dashboard:
             return self.store.owner_mail_enabled
         with self.store.connect() as db:
             return db.execute("SELECT email FROM members WHERE id=?", (identity.id,)).fetchone()["email"]
+
+    def reminder_setup_message(self, identity):
+        if not self.store.mail_enabled:
+            return "Email is not configured yet."
+        if self.alert_address(identity):
+            return ""
+        if identity.id == OWNER_ID:
+            return "Add your email address as SMTP_TO in Dokploy, then redeploy to enable reminders for your admin account."
+        return "This account has no alert email address. Contact the Price Watch admin."
 
     def manage_account(self, identity):
         admin_link = '<a href="/admin">Admin</a>' if identity.id == OWNER_ID else ""
@@ -362,6 +371,15 @@ class Dashboard:
             self.store.update_preferences(
                 watch_id, account_id, amount(fields["target"]), amount(fields["booked"]), reminder, now,
             )
+        elif path == "/reminder":
+            selection = fields.get("reminder")
+            if selection not in {"weekly", "off"}:
+                raise ValueError("Choose Weekly or Off.")
+            if selection == "weekly":
+                setup = self.reminder_setup_message(identity)
+                if setup:
+                    raise ValueError(setup)
+            self.store.set_reminder(watch_id, account_id, selection == "weekly", now)
         elif path == "/check":
             self.store.record(watch_id, "manual", None, now, account_id)
         else:
@@ -460,19 +478,31 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         booked_field = e(fields.get("booked", decimal_value(booked)), quote=True)
         target_field = e(fields.get("target", decimal_value(watch["target"])), quote=True)
         settings = ""
-        if self.store.mail_enabled and self.alert_address(identity):
-            reminder = fields.get("reminder", "weekly" if watch["next_reminder"] is not None else "off")
-            next_reminder = (f'<p class="wide">Next reminder · {time_label(watch["next_reminder"])}</p>'
-                             if watch["next_reminder"] is not None else "")
+        setup = self.reminder_setup_message(identity)
+        reminder_active = watch["next_reminder"] is not None
+        reminder_open = " open" if "reminder" in fields else ""
+        reminder_details = f'<details{reminder_open}><summary>Email reminder</summary>'
+        if setup:
+            reminder_details += f'<p>{e(setup)}</p>'
+            if reminder_active:
+                reminder_details += (f'<form method="post" action="/reminder">{self.hidden(identity, key)}'
+                                     '<button name="reminder" value="off">Turn off reminder</button></form>')
+        else:
+            next_reminder = (f'<p>Next reminder · {time_label(watch["next_reminder"])}</p>'
+                             if reminder_active else "")
+            reminder_details += f"""<p>Get an email after a week without a saved quote.</p>{next_reminder}
+<form method="post" action="/reminder" class="fields">{self.hidden(identity, key)}
+<label>Frequency<select name="reminder">
+<option value="off"{" selected" if not reminder_active else ""}>Off</option>
+<option value="weekly"{" selected" if reminder_active else ""}>Weekly</option>
+</select></label><div class="wide"><button>Save reminder</button></div></form>"""
+        reminder_details += "</details>"
+        if not setup:
             settings = f"""<details{" open" if "booked" in fields else ""}><summary>Optional watch settings</summary>
 <p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
 <form method="post" action="/prices" class="fields">{self.hidden(identity, key)}
 <label>Target total<input name="target" inputmode="decimal" value="{target_field}"></label>
 <label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
-<label class="wide">Email reminder<select name="reminder">
-<option value="off"{" selected" if reminder == "off" else ""}>Off</option>
-<option value="weekly"{" selected" if reminder == "weekly" else ""}>Weekly · remind me to check the price</option>
-</select></label>{next_reminder}
 <div class="wide"><button>Save settings</button></div></form></details>
 """
         return f"""<article class="card" id="watch-{key}"><header class="card-top">
@@ -525,6 +555,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <label>Total in {currency}<input name="total" inputmode="decimal" value="{e(fields.get('total',''), quote=True)}" placeholder="0.00"></label>
 <div class="wide"><button class="primary" name="confirmed" value="yes">Save result</button></div>
 </form></details>
+{reminder_details}
 {settings}
 <details><summary>Quote history</summary>
 {history_chart([row['amount'] for row in quotes], currency)}

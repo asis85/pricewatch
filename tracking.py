@@ -137,6 +137,19 @@ class Store:
             if reminder is False:
                 self.cancel_reminders(db, watch_id)
 
+    def set_reminder(self, watch_id, owner_id, enabled, now):
+        with self.connect() as db:
+            next_due = now + REMINDER_INTERVAL if enabled else None
+            updated = db.execute(
+                "UPDATE watches SET next_reminder=CASE WHEN ? THEN COALESCE(next_reminder,?) ELSE NULL END "
+                "WHERE id=? AND owner_id=?",
+                (enabled, next_due, watch_id, owner_id),
+            )
+            if not updated.rowcount:
+                raise ValueError("Watch not found.")
+            if not enabled:
+                self.cancel_reminders(db, watch_id)
+
     def scheduled(self, now, dashboard_url=""):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")

@@ -274,9 +274,17 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn('<summary>Manual entry</summary>', quote_view)
         self.assertIn('name="confirmed" value="yes">Save result', quote_view)
         self.assertNotIn('type="checkbox"', quote_view)
+        self.assertIn('<summary>Email reminder</summary>', quote_view)
+        self.assertIn('action="/reminder"', quote_view)
         self.store.mail_enabled = False
         self.assertNotIn('Optional watch settings', self.request()[2])
+        self.assertIn('<summary>Email reminder</summary>', self.request()[2])
+        self.assertIn('Email is not configured yet.', self.request()[2])
         self.store.mail_enabled = True
+        self.store.owner_mail_enabled = False
+        self.assertIn('Add your email address as SMTP_TO', self.request()[2])
+        self.assertNotIn('>Save reminder</button>', self.request()[2])
+        self.store.owner_mail_enabled = True
         self.assertIn('data-read-snapshot', quote_view)
         self.assertIn("img-src 'self' blob:", self.request()[1]["Content-Security-Policy"])
         with self.store.connect() as db:
@@ -312,10 +320,12 @@ class PriceWatchTests(unittest.TestCase):
 
     def test_weekly_reminder_is_opt_in_rescheduled_and_cancelled(self):
         self.create()
-        payload = {"csrf": self.csrf, "watch": "1", "target": "", "booked": "", "reminder": "weekly"}
+        payload = {"csrf": self.csrf, "watch": "1", "reminder": "weekly"}
         now = int(time.time())
         with patch("app.time.time", return_value=now):
-            self.assertEqual(self.request("/prices", payload)[0], "303 See Other")
+            self.assertEqual(self.request("/reminder", payload)[0], "303 See Other")
+        with self.store.connect() as db:
+            self.assertEqual(tuple(db.execute("SELECT target,booked FROM watches").fetchone()), (170000, 210000))
         due = now + REMINDER_INTERVAL
         self.store.scheduled(due - 1, self.origin)
         with self.store.connect() as db:
@@ -332,7 +342,7 @@ class PriceWatchTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT next_reminder FROM watches").fetchone()[0],
                              due + 1 + REMINDER_INTERVAL)
             self.assertEqual(db.execute("SELECT state FROM outbox").fetchone()[0], "cancelled")
-        self.assertEqual(self.request("/prices", dict(payload, reminder="off"))[0], "303 See Other")
+        self.assertEqual(self.request("/reminder", dict(payload, reminder="off"))[0], "303 See Other")
         self.store.scheduled(due + 2 + REMINDER_INTERVAL, self.origin)
         with self.store.connect() as db:
             self.assertIsNone(db.execute("SELECT next_reminder FROM watches").fetchone()[0])
