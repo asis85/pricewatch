@@ -1,3 +1,6 @@
+const usePhotoLibrary = window.matchMedia("(pointer: coarse)").matches
+  || !navigator.mediaDevices?.getDisplayMedia;
+
 for (const link of document.querySelectorAll("[data-show-price-check]")) {
   link.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -12,10 +15,37 @@ for (const link of document.querySelectorAll("[data-show-price-check]")) {
 
 for (const link of document.querySelectorAll("[data-start-price-check]")) {
   link.addEventListener("click", (event) => {
+    if (usePhotoLibrary) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     window.open(link.href, "_blank", "popup,width=1100,height=850,noopener,noreferrer");
   });
+}
+
+function encodePng(source, width, height) {
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 2400 / Math.max(width, height));
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  if (!canvas.width || !canvas.height) throw new Error("No screenshot was available.");
+  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((png) => png ? resolve(png) : reject(new Error("Could not create the screenshot.")), "image/png");
+  });
+}
+
+async function photoToPng(file) {
+  if (file.size > 20 * 1024 * 1024) throw new Error("Choose a screenshot smaller than 20 MB.");
+  if (file.type === "image/png" && file.size <= 5 * 1024 * 1024) return file;
+  const src = URL.createObjectURL(file);
+  const photo = new Image();
+  try {
+    photo.src = src;
+    await photo.decode();
+    return await encodePng(photo, photo.naturalWidth, photo.naturalHeight);
+  } finally {
+    URL.revokeObjectURL(src);
+  }
 }
 
 async function captureFrame() {
@@ -41,15 +71,7 @@ async function captureFrame() {
         timeout = setTimeout(() => reject(new Error("No snapshot was available. Enter the total manually.")), 5000);
       }),
     ]);
-    const canvas = document.createElement("canvas");
-    const scale = Math.min(1, 2400 / Math.max(video.videoWidth, video.videoHeight));
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    if (!canvas.width || !canvas.height) throw new Error("No screenshot was available.");
-    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-    return await new Promise((resolve, reject) => {
-      canvas.toBlob((png) => png ? resolve(png) : reject(new Error("Could not create the screenshot.")), "image/png");
-    });
+    return await encodePng(video, video.videoWidth, video.videoHeight);
   } finally {
     clearTimeout(timeout);
     stream.getTracks().forEach((track) => track.stop());
@@ -66,6 +88,8 @@ for (const form of document.querySelectorAll("[data-quote-form]")) {
   const image = preview.querySelector("img");
   const capture = dialog.querySelector("[data-capture-quote]");
   const review = form.querySelector("[data-quote-review]");
+  const choosePhoto = dialog.querySelector("[data-choose-quote]");
+  const photoInput = dialog.querySelector("[data-quote-photo]");
   let snapshot;
   let reading = false;
 
@@ -85,22 +109,44 @@ for (const form of document.querySelectorAll("[data-quote-form]")) {
     discardSnapshot();
     captureStatus.textContent = "";
   });
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    capture.disabled = true;
-    dialog.querySelector("[data-capture-unavailable]").hidden = false;
+  function showPreview(png) {
+    if (!dialog.open) return;
+    snapshot = png;
+    image.src = URL.createObjectURL(snapshot);
+    preview.hidden = false;
+    setStatus("Screenshot ready. Review it before clicking Read total.");
   }
+
+  function enablePhotoLibrary() {
+    capture.hidden = true;
+    choosePhoto.hidden = false;
+    dialog.querySelector("[data-window-steps]").hidden = true;
+    dialog.querySelector("[data-photo-steps]").hidden = false;
+  }
+  if (usePhotoLibrary) enablePhotoLibrary();
+
+  choosePhoto.addEventListener("click", () => photoInput.click());
+  photoInput.addEventListener("change", async () => {
+    const file = photoInput.files[0];
+    photoInput.value = "";
+    if (!file) return;
+    discardSnapshot();
+    choosePhoto.disabled = true;
+    try {
+      showPreview(await photoToPng(file));
+    } catch {
+      if (dialog.open) setStatus("Could not open that image. Choose a saved screenshot from Photos.");
+    } finally {
+      choosePhoto.disabled = false;
+    }
+  });
 
   capture.addEventListener("click", async () => {
     discardSnapshot();
     capture.disabled = true;
     setStatus("In Safari, choose Allow to Share Window, then click Share This Window on the NCL booking.");
     try {
-      const png = await captureFrame();
-      if (!dialog.open) return;
-      snapshot = png;
-      image.src = URL.createObjectURL(snapshot);
-      preview.hidden = false;
-      setStatus("Snapshot ready. Review it before clicking Read total.");
+      showPreview(await captureFrame());
     } catch (error) {
       if (!dialog.open) return;
       setStatus(error instanceof DOMException

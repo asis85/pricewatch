@@ -481,18 +481,24 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <dialog class="capture-dialog" data-capture-dialog aria-labelledby="capture-title-{key}">
 <div class="capture-heading"><h2 id="capture-title-{key}">Capture the NCL total</h2>
 <button type="button" data-close-capture aria-label="Close screenshot instructions">Close</button></div>
-<ol>
+<ol data-window-steps>
 <li>Click <strong>Start price check</strong>. In the NCL window, click <strong>Continue</strong> and open <strong>View Guest Breakdown</strong> or the checkout <strong>Price Summary</strong>.</li>
 <li>Make sure the exact <strong>Total</strong> is visible in the NCL window. Return to Price Watch and click <strong>Take screenshot</strong>.</li>
 <li>In Safari, click <strong>Allow to Share Window</strong> when prompted.</li>
 <li>Find the NCL booking window and click <strong>Share This Window</strong>. In other browsers, select the NCL window or tab and confirm sharing.</li>
 <li>Review the image, click <strong>Read total</strong>, then confirm the suggested quote before saving.</li>
 </ol>
+<ol data-photo-steps hidden>
+<li>Tap <strong>Start price check</strong>. On NCL, open <strong>View Guest Breakdown</strong> or the checkout <strong>Price Summary</strong>.</li>
+<li>Take a screenshot with the exact <strong>Total</strong> visible and save it to Photos.</li>
+<li>Switch back to Price Watch, tap <strong>Choose screenshot</strong>, then review the image and tap <strong>Read total</strong>.</li>
+</ol>
 <div class="capture-actions">
 <a class="button capture-button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer" data-start-price-check>Start price check ↗</a>
 <button type="button" class="primary capture-button" data-capture-quote>Take screenshot</button>
+<button type="button" class="primary capture-button" data-choose-quote hidden>Choose screenshot</button>
+<input type="file" accept="image/*" data-quote-photo hidden aria-label="Choose an NCL screenshot">
 </div>
-<p data-capture-unavailable hidden>Window capture is unavailable in this browser. Close this popup and enter the exact Total in the quote form.</p>
 <p data-capture-status role="status"></p>
 <figure data-snapshot-preview hidden>
 <img alt="Snapshot selected for price reading">
