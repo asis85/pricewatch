@@ -173,7 +173,7 @@ class Dashboard:
                                  f'<form method="post" action="/logout" class="account-row">{self.hidden(identity)}'
                                  f'<a href="/">Back to watches</a>{admin_link}<button>Sign out</button></form>')
 
-    def manage_admin(self, identity, now, invite="", error="", sent_to="", name="", email="", status_message=""):
+    def manage_admin(self, identity, now, invite="", error="", sent_to="", name="", email="", status_message="", message_id=""):
         with self.store.connect() as db:
             invites = db.execute(
                 "SELECT id,expires,email,display_name FROM invitations WHERE expires>? "
@@ -189,7 +189,10 @@ class Dashboard:
         if invite:
             link = f"{self.origin}/join?invite={invite}"
             if sent_to:
-                content += f'<p role="status">Invitation sent to <strong>{e(sent_to)}</strong>.</p>'
+                content += (f'<p role="status">Mail server accepted the invitation for <strong>{e(sent_to)}</strong>. '
+                            'Check your mail provider for delivery status.</p>')
+                if message_id:
+                    content += f'<p>Message ID <code>{e(message_id)}</code></p>'
             content += (f'<label class="invite-link">Invitation link<input readonly value="{e(link, quote=True)}"></label>'
                         '<p>This link expires in three days and works once.</p>')
         instructions = ("Price Watch emails a one-time account setup link to this address."
@@ -290,10 +293,11 @@ class Dashboard:
                     raise ValueError("Enter the invitee’s name and email address.")
                 token = self.accounts.invite(now, recipient, name)
                 sent_to = ""
+                message_id = ""
                 error = ""
                 if self.mailer and recipient:
                     try:
-                        self.mailer.send({
+                        message_id = self.mailer.send({
                             "recipient": recipient,
                             "subject": "Your invitation to MyVoyageBoard Price Watch",
                             "body": (
@@ -306,7 +310,7 @@ class Dashboard:
                         sent_to = recipient
                     except (OSError, smtplib.SMTPException) as failure:
                         error = f"{mail_failure_message(failure)} You can copy the invitation link below."
-                return response("200 OK", self.manage_admin(identity, now, invite=token, error=error, sent_to=sent_to))
+                return response("200 OK", self.manage_admin(identity, now, invite=token, error=error, sent_to=sent_to, message_id=message_id))
             if not re.fullmatch(r"[1-9][0-9]{0,17}", fields.get("id", "")):
                 raise ValueError("Choose a valid account or invitation.")
             item_id = int(fields["id"])

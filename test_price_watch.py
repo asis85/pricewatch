@@ -128,12 +128,14 @@ class PriceWatchTests(unittest.TestCase):
 
     def test_invite_email_uses_invitee_address_and_preserves_link_if_delivery_fails(self):
         mailer = Mock(host="mail.digitaloxide.digital", port=465, mode="ssl")
+        mailer.send.return_value = "<test-message-id@digitaloxide.digital>"
         self.dashboard.mailer = mailer
         self.store.owner_mail_enabled = False
         invite_form = {"csrf": self.csrf, "name": "Aqua Friend", "email": "friend@example.net"}
         status, _, html = self.request("/invite", invite_form)
         self.assertEqual(status, "200 OK")
-        self.assertIn("Invitation sent to <strong>friend@example.net</strong>", html)
+        self.assertIn("Mail server accepted the invitation for <strong>friend@example.net</strong>", html)
+        self.assertIn("&lt;test-message-id@digitaloxide.digital&gt;", html)
         message = mailer.send.call_args.args[0]
         self.assertEqual(message["recipient"], "friend@example.net")
         self.assertIn("Hi Aqua Friend,", message["body"])
@@ -399,6 +401,8 @@ class PriceWatchTests(unittest.TestCase):
         smtp.assert_called_once_with("mail.digitaloxide.digital", 465, timeout=15, context=ANY)
         message = client.send_message.call_args.args[0]
         self.assertEqual(message["To"], "member@example.net")
+        self.assertTrue(message["Date"])
+        self.assertTrue(str(message["Message-ID"]).endswith("@digitaloxide.digital>"))
         self.assertEqual(client.send_message.call_args.kwargs["to_addrs"], ["member@example.net"])
 
     @patch("tracking.smtplib.SMTP")

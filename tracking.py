@@ -7,6 +7,7 @@ import ssl
 import time
 from contextlib import contextmanager
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -238,6 +239,9 @@ class Mailer:
         message = EmailMessage()
         message["Subject"] = row["subject"]
         message["From"] = self.sender
+        sender_domain = parseaddr(self.sender)[1].rpartition("@")[2]
+        message["Date"] = formatdate(usegmt=True)
+        message["Message-ID"] = make_msgid(domain=sender_domain or None)
         recipient = (row["recipient"] if "recipient" in row.keys() else "") or self.recipient
         if not recipient:
             raise ValueError("An email recipient is required.")
@@ -253,3 +257,4 @@ class Mailer:
         except (OSError, smtplib.SMTPException):
             if not accepted:
                 raise
+        return str(message["Message-ID"])
