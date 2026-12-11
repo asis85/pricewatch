@@ -154,7 +154,7 @@ class Dashboard:
         else:
             kind = fields["result"]
             if kind not in {"total", "unavailable"} or fields.get("confirmed") != "yes":
-                raise ValueError("Confirm that you reviewed the matching NCL booking before saving.")
+                raise ValueError("Choose a valid result and click Save result.")
             if kind == "unavailable" and fields["total"].strip():
                 raise ValueError("Clear the total before reporting an unavailable booking.")
             total = amount(fields["total"], required=True) if kind == "total" else None
@@ -241,6 +241,15 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         ) or "<li>No check activity yet.</li>"
         booked_field = e(fields.get("booked", decimal_value(booked)), quote=True)
         target_field = e(fields.get("target", decimal_value(watch["target"])), quote=True)
+        settings = ""
+        if self.store.mail_enabled:
+            settings = f"""<details{" open" if "booked" in fields else ""}><summary>Optional watch settings</summary>
+<p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
+<form method="post" action="/prices" class="fields">{self.hidden(key)}
+<label>Target total<input name="target" inputmode="decimal" value="{target_field}"></label>
+<label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
+<div class="wide"><button>Save prices</button></div></form></details>
+"""
         return f"""<article class="card" id="watch-{key}"><div class="card-top">
 <div><p class="metadata">NCL · {e(source['guests'])} {"guest" if source['guests'] == "1" else "guests"}
  · {e(source['stateroomTypeCode'])} {(' · ' + e(source['dates'])) if 'dates' in source else ''}</p>
@@ -253,7 +262,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 </div>
 {f'<dl class="metrics">{comparisons}</dl>' if comparisons else ''}
 <details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
-<summary>Record a quote</summary>
+<summary>Manual entry</summary>
 <form method="post" action="/record" class="fields" data-quote-form>{self.hidden(key)}
 <p class="wide quote-status" data-screenshot-status role="status"></p>
 <dialog class="capture-dialog" data-capture-dialog aria-labelledby="capture-title-{key}">
@@ -284,15 +293,9 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <span>Suggested total</span><strong data-suggested-total></strong>
 <p>Verify the amount and currency against NCL before saving.</p></div>
 <label>Total in {currency}<input name="total" inputmode="decimal" value="{e(fields.get('total',''), quote=True)}" placeholder="0.00"></label>
-<label class="wide checkbox"><input type="checkbox" name="confirmed" value="yes" required>
-I verified this result against the same sailing, guests, cabin, rate, packages and currency.</label><div class="wide"><button class="primary">Save quote or status</button></div>
+<div class="wide"><button class="primary" name="confirmed" value="yes">Save result</button></div>
 </form></details>
-<details{" open" if fields else ""}><summary>Optional watch settings</summary>
-<p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
-<form method="post" action="/prices" class="fields">{self.hidden(key)}
-<label>Target total<input name="target" inputmode="decimal" value="{target_field}"></label>
-<label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
-<div class="wide"><button>Save prices</button></div></form></details>
+{settings}
 <details><summary>Quote history</summary>
 {history_chart([row['amount'] for row in quotes], currency)}
 <div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Total</th></tr></thead>

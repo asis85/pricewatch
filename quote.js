@@ -153,7 +153,6 @@ for (const form of document.querySelectorAll("[data-quote-form]")) {
       }
       form.elements.result.value = "total";
       form.elements.total.value = message;
-      form.elements.confirmed.checked = false;
       if (dialog.open) dialog.close();
       status.textContent = "";
       review.querySelector("[data-suggested-total]").textContent = new Intl.NumberFormat(undefined, {

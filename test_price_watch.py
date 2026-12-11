@@ -96,6 +96,12 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn('data-capture-dialog aria-labelledby="capture-title-2"', quote_view)
         self.assertIn('data-quote-review data-quote-currency="USD"', quote_view)
         self.assertIn('Optional watch settings', quote_view)
+        self.assertIn('<summary>Manual entry</summary>', quote_view)
+        self.assertIn('name="confirmed" value="yes">Save result', quote_view)
+        self.assertNotIn('type="checkbox"', quote_view)
+        self.store.mail_enabled = False
+        self.assertNotIn('Optional watch settings', self.request()[2])
+        self.store.mail_enabled = True
         self.assertIn('data-read-snapshot', quote_view)
         self.assertIn("img-src 'self' blob:", self.request()[1]["Content-Security-Policy"])
         with self.store.connect() as db:
