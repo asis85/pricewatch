@@ -1,13 +1,20 @@
-for (const link of document.querySelectorAll("[data-check-ncl]")) {
+for (const link of document.querySelectorAll("[data-show-price-check]")) {
   link.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    window.open(link.dataset.checkNcl, "_blank", "popup,width=1100,height=850,noopener,noreferrer");
     const quote = link.closest("article")?.querySelector("[data-quote-form]");
     const dialog = quote?.querySelector("[data-capture-dialog]");
     if (!dialog?.showModal) return;
     event.preventDefault();
     quote.closest("details").open = true;
     if (!dialog.open) dialog.showModal();
+  });
+}
+
+for (const link of document.querySelectorAll("[data-start-price-check]")) {
+  link.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    window.open(link.href, "_blank", "popup,width=1100,height=850,noopener,noreferrer");
   });
 }
 

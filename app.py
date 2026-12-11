@@ -249,7 +249,7 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div class="quote-overview">
 <div><p class="metadata">Last verified total</p><p class="verified-total">{money(current,currency)}</p>
 <p class="metadata">{quote_status}</p></div>
-<a class="button primary" href="/?quote={key}#quote-{key}" data-check-ncl="{e(watch['url'], quote=True)}">Check price</a>
+<a class="button primary" href="/?quote={key}#quote-{key}" data-show-price-check>Check price</a>
 </div>
 {f'<dl class="metrics">{comparisons}</dl>' if comparisons else ''}
 <details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
@@ -260,15 +260,15 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div class="capture-heading"><h2 id="capture-title-{key}">Capture the NCL total</h2>
 <button type="button" data-close-capture aria-label="Close screenshot instructions">Close</button></div>
 <ol>
-<li>In the NCL window, click <strong>Continue</strong> and open <strong>View Guest Breakdown</strong> or the checkout <strong>Price Summary</strong>.</li>
+<li>Click <strong>Start price check</strong>. In the NCL window, click <strong>Continue</strong> and open <strong>View Guest Breakdown</strong> or the checkout <strong>Price Summary</strong>.</li>
 <li>Make sure the exact <strong>Total</strong> is visible in the NCL window. Return to Price Watch and click <strong>Take screenshot</strong>.</li>
 <li>In Safari, click <strong>Allow to Share Window</strong> when prompted.</li>
 <li>Find the NCL booking window and click <strong>Share This Window</strong>. In other browsers, select the NCL window or tab and confirm sharing.</li>
 <li>Review the image, click <strong>Read total</strong>, then confirm the suggested quote before saving.</li>
 </ol>
 <div class="capture-actions">
+<a class="button capture-button" href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer" data-start-price-check>Start price check ↗</a>
 <button type="button" class="primary capture-button" data-capture-quote>Take screenshot</button>
-<a href="{e(watch['url'], quote=True)}" target="_blank" rel="noopener noreferrer">Open booking on NCL ↗</a>
 </div>
 <p data-capture-unavailable hidden>Window capture is unavailable in this browser. Close this popup and enter the exact Total in the quote form.</p>
 <p data-capture-status role="status"></p>
