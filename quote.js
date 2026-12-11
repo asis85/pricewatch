@@ -1,3 +1,12 @@
+const localTime = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "short", day: "numeric",
+  hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
+for (const timestamp of document.querySelectorAll("time[datetime]")) {
+  const date = new Date(timestamp.dateTime);
+  if (!Number.isNaN(date.getTime())) timestamp.textContent = localTime.format(date);
+}
+
 const usePhotoLibrary = window.matchMedia("(pointer: coarse)").matches
   || !navigator.mediaDevices?.getDisplayMedia;
 

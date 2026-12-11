@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlsplit
 from accounts import ACCOUNT_SCHEMA, OWNER_ID
 
 INTERVAL = 4 * 60 * 60
+REMINDER_INTERVAL = 7 * 24 * 60 * 60
+REMINDER_SUBJECT = "Price Watch | Time to check your cruise price"
 BLOCKED = "Automated pricing unavailable"
 BLOCK_REASON = "NCL’s robots policy disallows automated access to the Vacation Builder. Review the booking in your browser."
 AQUA_URL = "https://www.ncl.com/vacation-builder/planning/stateroom?itineraryCode=AQUA7PCVNPIFMHGECCZMPCV&packageId=25332018&guests=1&stateroomTypeCode=INSIDE&stateroomCode=AQUA.INSIDE-IT-SOLO+INSIDE.R2-2023&gateway=NONE&dates=Nov-2027"
@@ -23,7 +25,7 @@ AQUA_PROFILE = ("Norwegian Aqua · Nov 21–28, 2027 · 1 guest · Solo Inside �
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS watches (
  id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, profile TEXT NOT NULL,
- currency TEXT NOT NULL, target INTEGER, booked INTEGER, next_check INTEGER NOT NULL
+ currency TEXT NOT NULL, target INTEGER, booked INTEGER, next_check INTEGER NOT NULL, next_reminder INTEGER
 );
 CREATE TABLE IF NOT EXISTS history (
  id INTEGER PRIMARY KEY, watch_id INTEGER NOT NULL REFERENCES watches(id),
@@ -82,8 +84,11 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA + ACCOUNT_SCHEMA)
             db.execute("BEGIN IMMEDIATE")
-            if "owner_id" not in {column["name"] for column in db.execute("PRAGMA table_info(watches)")}:
+            watch_columns = {column["name"] for column in db.execute("PRAGMA table_info(watches)")}
+            if "owner_id" not in watch_columns:
                 db.execute("ALTER TABLE watches ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 1")
+            if "next_reminder" not in watch_columns:
+                db.execute("ALTER TABLE watches ADD COLUMN next_reminder INTEGER")
             if "recipient" not in {column["name"] for column in db.execute("PRAGMA table_info(outbox)")}:
                 db.execute("ALTER TABLE outbox ADD COLUMN recipient TEXT NOT NULL DEFAULT ''")
             for table in ("invitations", "members"):
@@ -115,13 +120,47 @@ class Store:
         )
         return result.lastrowid
 
-    def scheduled(self, now):
+    def cancel_reminders(self, db, watch_id):
+        db.execute("UPDATE outbox SET state='cancelled' WHERE watch_id=? AND subject=? AND state='pending'",
+                   (watch_id, REMINDER_SUBJECT))
+
+    def update_preferences(self, watch_id, owner_id, target, booked, reminder, now):
+        with self.connect() as db:
+            updated = db.execute(
+                "UPDATE watches SET target=?,booked=?,next_reminder="
+                "CASE WHEN ? IS NULL THEN next_reminder WHEN ? THEN COALESCE(next_reminder,?) ELSE NULL END "
+                "WHERE id=? AND owner_id=?",
+                (target, booked, reminder, reminder, now + REMINDER_INTERVAL, watch_id, owner_id),
+            )
+            if not updated.rowcount:
+                raise ValueError("Watch not found.")
+            if reminder is False:
+                self.cancel_reminders(db, watch_id)
+
+    def scheduled(self, now, dashboard_url=""):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             due = db.execute("SELECT id FROM watches WHERE next_check<=?", (now,)).fetchall()
             db.executemany("INSERT INTO history(watch_id,at,kind) VALUES(?,?,'scheduled')",
                            [(row["id"], now) for row in due])
             db.execute("UPDATE watches SET next_check=? WHERE next_check<=?", (now + INTERVAL, now))
+            if not self.mail_enabled or not dashboard_url:
+                return
+            reminders = db.execute(
+                "SELECT watches.*,members.email FROM watches JOIN members ON members.id=watches.owner_id "
+                "WHERE next_reminder<=? AND ((owner_id=? AND ?) OR (members.active=1 AND members.email<>''))",
+                (now, OWNER_ID, self.owner_mail_enabled),
+            ).fetchall()
+            for watch in reminders:
+                recipient = "" if watch["owner_id"] == OWNER_ID else watch["email"]
+                body = (f"Time to check the latest quote for {watch['title']}.\n\n"
+                        "Open Price Watch and select Check price to review the booking and save an updated total.\n\n"
+                        f"{dashboard_url}/#watch-{watch['id']}\n")
+                db.execute(
+                    "INSERT INTO outbox(watch_id,subject,body,retry_at,recipient) VALUES(?,?,?,?,?)",
+                    (watch["id"], REMINDER_SUBJECT, body, now, recipient),
+                )
+                db.execute("UPDATE watches SET next_reminder=? WHERE id=?", (now + REMINDER_INTERVAL, watch["id"]))
 
     def record(self, watch_id, kind, cents, now, owner_id=OWNER_ID):
         if kind not in {"total", "unavailable", "manual"} or (
@@ -139,7 +178,12 @@ class Store:
             ).fetchone()
             db.execute("INSERT INTO history(watch_id,at,kind,amount) VALUES(?,?,?,?)",
                        (watch_id, now, kind, cents))
-            if kind != "total" or not self.mail_enabled:
+            if kind != "total":
+                return
+            if watch["next_reminder"] is not None:
+                db.execute("UPDATE watches SET next_reminder=? WHERE id=?", (now + REMINDER_INTERVAL, watch_id))
+                self.cancel_reminders(db, watch_id)
+            if not self.mail_enabled:
                 return
             recipient = ""
             if owner_id == OWNER_ID and not self.owner_mail_enabled:

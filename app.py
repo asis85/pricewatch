@@ -24,7 +24,9 @@ CURRENCIES = ("USD", "CAD", "EUR", "GBP", "AUD", "NZD")
 
 
 def time_label(timestamp):
-    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%b %d, %Y · %H:%M UTC")
+    utc = datetime.fromtimestamp(timestamp, timezone.utc)
+    readable = utc.strftime("%b %d, %Y · %H:%M UTC")
+    return f'<time datetime="{utc.isoformat()}">{readable}</time>'
 
 
 def decimal_value(cents):
@@ -102,14 +104,14 @@ class Dashboard:
             return response("200 OK", "ok\n", "text/plain")
         if method == "GET" and path == "/style.css":
             return response("200 OK", CSS, "text/css; charset=utf-8")
+        if method == "GET" and path == "/quote.js":
+            return response("200 OK", QUOTE_SCRIPT, "text/javascript; charset=utf-8")
         now = int(time.time())
         identity = self.accounts.identity(env.get("HTTP_COOKIE", ""), now)
         if path in {"/login", "/join", "/account", "/admin", "/test-smtp", "/invite", "/revoke-invite", "/disable-member", "/logout"}:
             return self.account_request(env, response, identity, now)
         if identity is None:
             return response("401 Unauthorized", self.login_page())
-        if method == "GET" and path == "/quote.js":
-            return response("200 OK", QUOTE_SCRIPT, "text/javascript; charset=utf-8")
         if method == "POST" and path == "/quote-image":
             status, body = self.quote_image(env, identity)
             return response(status, body, "text/plain; charset=utf-8")
@@ -125,7 +127,7 @@ class Dashboard:
             fields = self.form_fields(env)
             if not hmac.compare_digest(fields.get("csrf", "").encode(), self.csrf_for(identity).encode()):
                 return response("403 Forbidden", "Reload the dashboard and try again.", "text/plain")
-            watch_id = self.submit(path, fields, identity.id)
+            watch_id = self.submit(path, fields, identity)
         except (ValueError, KeyError) as error:
             return response("400 Bad Request", self.render(identity, error=str(error) if isinstance(error, ValueError)
                                                            else "A required field is missing.", fields=fields if "fields" in locals() else None))
@@ -142,7 +144,7 @@ class Dashboard:
         alert = f'<p role="alert" class="error">{e(error)}</p>' if error else ""
         return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} · Price Watch</title>
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css"><script defer src="/quote.js"></script></head><body>
 <header class="brand"><div class="shell"><a href="/">MyVoyageBoard</a></div></header>
 <main class="shell account-page"><section class="card"><h1>{e(title)}</h1>{alert}{body}</section></main>
 </body></html>"""
@@ -343,7 +345,8 @@ class Dashboard:
         except RuntimeError as error:
             return "503 Service Unavailable", str(error)
 
-    def submit(self, path, fields, account_id):
+    def submit(self, path, fields, identity):
+        account_id = identity.id
         now = int(time.time())
         if path == "/add":
             with self.store.connect() as db:
@@ -353,11 +356,12 @@ class Dashboard:
             raise ValueError("Watch not found.")
         watch_id = int(fields["watch"])
         if path == "/prices":
-            with self.store.connect() as db:
-                updated = db.execute("UPDATE watches SET target=?,booked=? WHERE id=? AND owner_id=?",
-                                     (amount(fields["target"]), amount(fields["booked"]), watch_id, account_id))
-                if not updated.rowcount:
-                    raise ValueError("Watch not found.")
+            reminder = fields.get("reminder") == "weekly" if "reminder" in fields else None
+            if reminder and (not self.store.mail_enabled or not self.alert_address(identity)):
+                raise ValueError("Configure an email address before enabling reminders.")
+            self.store.update_preferences(
+                watch_id, account_id, amount(fields["target"]), amount(fields["booked"]), reminder, now,
+            )
         elif path == "/check":
             self.store.record(watch_id, "manual", None, now, account_id)
         else:
@@ -457,12 +461,19 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         target_field = e(fields.get("target", decimal_value(watch["target"])), quote=True)
         settings = ""
         if self.store.mail_enabled and self.alert_address(identity):
+            reminder = fields.get("reminder", "weekly" if watch["next_reminder"] is not None else "off")
+            next_reminder = (f'<p class="wide">Next reminder · {time_label(watch["next_reminder"])}</p>'
+                             if watch["next_reminder"] is not None else "")
             settings = f"""<details{" open" if "booked" in fields else ""}><summary>Optional watch settings</summary>
 <p>Alerts use manually verified totals in {currency}. Latest email status · {e(mail['state'] if mail else 'No alerts queued')}</p>
 <form method="post" action="/prices" class="fields">{self.hidden(identity, key)}
 <label>Target total<input name="target" inputmode="decimal" value="{target_field}"></label>
 <label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
-<div class="wide"><button>Save prices</button></div></form></details>
+<label class="wide">Email reminder<select name="reminder">
+<option value="off"{" selected" if reminder == "off" else ""}>Off</option>
+<option value="weekly"{" selected" if reminder == "weekly" else ""}>Weekly · remind me to check the price</option>
+</select></label>{next_reminder}
+<div class="wide"><button>Save settings</button></div></form></details>
 """
         return f"""<article class="card" id="watch-{key}"><header class="card-top">
 <p class="metadata">NCL · {e(source['guests'])} {"guest" if source['guests'] == "1" else "guests"}
@@ -535,7 +546,7 @@ def make_dashboard():
         while True:
             try:
                 now = int(time.time())
-                store.scheduled(now)
+                store.scheduled(now, dashboard.origin)
                 if mail.host:
                     store.deliver(mail.send, now)
             except Exception:

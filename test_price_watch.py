@@ -14,7 +14,7 @@ from wsgiref.validate import validator
 from accounts import ACCOUNT_SCHEMA, COOKIE, INVITE_TTL
 from app import Dashboard, price_change, watch_description
 from quote_ocr import read_png, suggest_total
-from tracking import AQUA_URL, INTERVAL, SCHEMA, Mailer, Store, amount, share_url
+from tracking import AQUA_URL, INTERVAL, REMINDER_INTERVAL, REMINDER_SUBJECT, SCHEMA, Mailer, Store, amount, share_url
 
 
 class PriceWatchTests(unittest.TestCase):
@@ -198,7 +198,7 @@ class PriceWatchTests(unittest.TestCase):
         legacy = Path(self.temp.name) / "legacy.sqlite"
         with sqlite3.connect(legacy) as db:
             db.executescript(SCHEMA.replace(", recipient TEXT NOT NULL DEFAULT ''", "")
-                             + ACCOUNT_SCHEMA.replace(", display_name TEXT NOT NULL DEFAULT ''", ""))
+                             .replace(", next_reminder INTEGER", "") + ACCOUNT_SCHEMA.replace(", display_name TEXT NOT NULL DEFAULT ''", ""))
             db.execute("INSERT INTO members(username,salt,password_hash,email) VALUES('existing',X'00',X'00','old@example.net')")
             db.execute("INSERT INTO watches VALUES(1,?,?,?,?,?,?,?)",
                        ("Original voyage", AQUA_URL, "Solo Inside", "USD", None, None, 100))
@@ -209,6 +209,7 @@ class PriceWatchTests(unittest.TestCase):
                 self.assertEqual(tuple(db.execute("SELECT title,owner_id FROM watches").fetchone()), ("Original voyage", 1))
                 self.assertEqual(db.execute("SELECT count(*) FROM watches").fetchone()[0], 1)
                 self.assertEqual(db.execute("SELECT amount FROM history").fetchone()[0], 199850)
+                self.assertIsNone(db.execute("SELECT next_reminder FROM watches").fetchone()[0])
                 existing = db.execute("SELECT email,display_name FROM members WHERE username='existing'").fetchone()
                 self.assertEqual(tuple(existing), ("old@example.net", ""))
 
@@ -291,6 +292,7 @@ class PriceWatchTests(unittest.TestCase):
         self.assertIn("USD 1,690.00", dashboard)
         self.assertIn("USD 410.00", dashboard)
         self.assertIn("Down $308.50", dashboard)
+        self.assertRegex(dashboard, r'<time datetime="[^"]+\+00:00">[^<]+ UTC</time>')
         self.assertIn("Aqua &lt;test&gt;", dashboard)
         self.assertNotIn("Aqua <test>", dashboard)
         self.assertIn("Second voyage", dashboard)
@@ -307,6 +309,48 @@ class PriceWatchTests(unittest.TestCase):
             entries = db.execute("SELECT kind,amount FROM history WHERE watch_id=1 ORDER BY id").fetchall()
             self.assertEqual([tuple(entry) for entry in entries],
                              [("manual", None), ("total", 199850), ("total", 169000), ("unavailable", None)])
+
+    def test_weekly_reminder_is_opt_in_rescheduled_and_cancelled(self):
+        self.create()
+        payload = {"csrf": self.csrf, "watch": "1", "target": "", "booked": "", "reminder": "weekly"}
+        now = int(time.time())
+        with patch("app.time.time", return_value=now):
+            self.assertEqual(self.request("/prices", payload)[0], "303 See Other")
+        due = now + REMINDER_INTERVAL
+        self.store.scheduled(due - 1, self.origin)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
+        self.store.scheduled(due, self.origin)
+        self.store.scheduled(due, self.origin)
+        with self.store.connect() as db:
+            rows = db.execute("SELECT * FROM outbox").fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["subject"], REMINDER_SUBJECT)
+            self.assertIn(self.origin + "/#watch-1", rows[0]["body"])
+        self.store.record(1, "total", 199850, due + 1)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT next_reminder FROM watches").fetchone()[0],
+                             due + 1 + REMINDER_INTERVAL)
+            self.assertEqual(db.execute("SELECT state FROM outbox").fetchone()[0], "cancelled")
+        self.assertEqual(self.request("/prices", dict(payload, reminder="off"))[0], "303 See Other")
+        self.store.scheduled(due + 2 + REMINDER_INTERVAL, self.origin)
+        with self.store.connect() as db:
+            self.assertIsNone(db.execute("SELECT next_reminder FROM watches").fetchone()[0])
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 1)
+
+    def test_member_reminders_use_their_email_with_owner_email_disabled(self):
+        self.store.owner_mail_enabled = False
+        now = int(time.time())
+        token = self.dashboard.accounts.invite(now, "cruise@example.net")
+        member = self.dashboard.accounts.redeem(token, "cruiser", "cruise-8", now)
+        with self.store.connect() as db:
+            watch_id = self.store.add(db, "Private cruise", AQUA_URL, "Solo Inside", "USD",
+                                      None, None, now, owner_id=member)
+        self.store.update_preferences(watch_id, member, None, None, True, now)
+        self.store.scheduled(now + REMINDER_INTERVAL, self.origin)
+        delivered = []
+        self.store.deliver(delivered.append, now + REMINDER_INTERVAL)
+        self.assertEqual([item["recipient"] for item in delivered], ["cruise@example.net"])
 
     def test_schedule_never_creates_price(self):
         self.create()
