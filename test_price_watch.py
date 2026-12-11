@@ -96,6 +96,7 @@ class PriceWatchTests(unittest.TestCase):
         self.assertNotIn("Member voyage", self.request()[2])
         for path, fields in (
             ("/prices", {"target": "", "booked": ""}), ("/check", {}),
+            ("/watch-status", {"action": "archive"}),
             ("/record", {"result": "total", "total": "1998.50", "confirmed": "yes"}),
         ):
             result = self.request(path, dict(fields, watch="1", csrf=member_csrf), cookie=member_cookie)
@@ -317,6 +318,67 @@ class PriceWatchTests(unittest.TestCase):
             entries = db.execute("SELECT kind,amount FROM history WHERE watch_id=1 ORDER BY id").fetchall()
             self.assertEqual([tuple(entry) for entry in entries],
                              [("manual", None), ("total", 199850), ("total", 169000), ("unavailable", None)])
+
+    def test_quote_saved_confirmation_uses_the_saved_quote_and_previous_total(self):
+        self.create()
+        fields = {"csrf": self.csrf, "watch": "1", "result": "total", "confirmed": "yes"}
+        first = self.request("/record", dict(fields, total="1998.50"))[1]["Location"]
+        second = self.request("/record", dict(fields, total="2167.50"))[1]["Location"]
+        self.assertIn('Quote saved</strong> · USD 1,998.50 · First quote',
+                      self.request(query=first.split("?")[1].split("#")[0])[2])
+        self.assertIn('Quote saved</strong> · USD 2,167.50 · Up $169.00',
+                      self.request(query=second.split("?")[1].split("#")[0])[2])
+
+    def test_booked_and_archived_watches_do_not_send_reminders(self):
+        self.create()
+        now = int(time.time())
+        due = now + REMINDER_INTERVAL
+        self.store.record(1, "total", 199850, now)
+        self.store.set_reminder(1, 1, True, now)
+        self.store.scheduled(due, self.origin)
+        status_form = {"csrf": self.csrf, "watch": "1"}
+        self.assertEqual(self.request("/watch-status", dict(status_form, action="book"))[0], "303 See Other")
+        sent = []
+        self.store.deliver(sent.append, due)
+        self.assertEqual(sent, [])
+        booked = self.request()[2]
+        self.assertIn('watch-badge">Booked', booked)
+        self.assertIn("Reminder emails are paused", booked)
+        self.assertIn('data-show-price-check', booked)
+        self.store.scheduled(due + REMINDER_INTERVAL, self.origin)
+
+        response = self.request("/watch-status", dict(status_form, action="archive"))
+        self.assertEqual(response[1]["Location"], "/?archived=1#watch-1")
+        archive = self.request(query="archived=1")[2]
+        self.assertIn('class="watch-archive" open', archive)
+        self.assertIn('Archived watches (1)', archive)
+        self.assertIn('USD 1,998.50', archive)
+        self.assertNotIn('data-show-price-check', archive)
+        self.assertIn("Restore watch", archive)
+        self.assertTrue(self.request("/record", dict(status_form, result="total", total="1900",
+                                                     confirmed="yes"))[0].startswith("400"))
+        self.store.scheduled(due + 2 * REMINDER_INTERVAL, self.origin)
+        self.store.deliver(sent.append, due + 2 * REMINDER_INTERVAL)
+        self.assertEqual(sent, [])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM history WHERE kind='total'").fetchone()[0], 1)
+            self.assertEqual([row["state"] for row in db.execute("SELECT state FROM outbox")], ["cancelled"])
+
+        with patch("app.time.time", return_value=now):
+            self.request("/watch-status", dict(status_form, action="restore"))
+            self.assertIn('watch-badge">Booked', self.request()[2])
+            self.request("/watch-status", dict(status_form, action="unbook"))
+        self.store.scheduled(due, self.origin)
+        self.store.deliver(sent.append, due)
+        self.assertEqual([row["subject"] for row in sent], [REMINDER_SUBJECT])
+
+        archived_due = due + REMINDER_INTERVAL
+        self.store.scheduled(archived_due, self.origin)
+        self.request("/watch-status", dict(status_form, action="archive"))
+        self.store.deliver(sent.append, archived_due)
+        self.store.scheduled(archived_due + REMINDER_INTERVAL, self.origin)
+        self.store.deliver(sent.append, archived_due + REMINDER_INTERVAL)
+        self.assertEqual(len(sent), 1)
 
     def test_weekly_reminder_is_opt_in_rescheduled_and_cancelled(self):
         self.create()

@@ -5,6 +5,7 @@ import smtplib
 import sqlite3
 import ssl
 import time
+import threading
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
@@ -79,6 +80,7 @@ class Store:
         self.path = Path(path)
         self.mail_enabled = mail_enabled
         self.owner_mail_enabled = owner_mail_enabled
+        self.reminder_delivery = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -89,6 +91,9 @@ class Store:
                 db.execute("ALTER TABLE watches ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 1")
             if "next_reminder" not in watch_columns:
                 db.execute("ALTER TABLE watches ADD COLUMN next_reminder INTEGER")
+            for column in ("booked_at", "archived_at"):
+                if column not in watch_columns:
+                    db.execute(f"ALTER TABLE watches ADD COLUMN {column} INTEGER")
             if "recipient" not in {column["name"] for column in db.execute("PRAGMA table_info(outbox)")}:
                 db.execute("ALTER TABLE outbox ADD COLUMN recipient TEXT NOT NULL DEFAULT ''")
             for table in ("invitations", "members"):
@@ -147,26 +152,50 @@ class Store:
             next_due = now + REMINDER_INTERVAL if enabled else None
             updated = db.execute(
                 "UPDATE watches SET next_reminder=CASE WHEN ? THEN COALESCE(next_reminder,?) ELSE NULL END "
-                "WHERE id=? AND owner_id=?",
-                (enabled, next_due, watch_id, owner_id),
+                "WHERE id=? AND owner_id=? "
+                "AND (?=0 OR (booked_at IS NULL AND archived_at IS NULL))",
+                (enabled, next_due, watch_id, owner_id, enabled),
             )
             if not updated.rowcount:
-                raise ValueError("Watch not found.")
+                raise ValueError("Reminders are available only for active watches you own.")
             if not enabled:
                 self.cancel_reminders(db, watch_id)
+
+    def set_watch_status(self, watch_id, owner_id, action, now):
+        column, timestamp = {
+            "book": ("booked_at", now), "unbook": ("booked_at", None),
+            "archive": ("archived_at", now), "restore": ("archived_at", None),
+        }[action]
+        with self.reminder_delivery, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            watch = db.execute("SELECT * FROM watches WHERE id=? AND owner_id=?", (watch_id, owner_id)).fetchone()
+            if watch is None:
+                raise ValueError("Watch not found.")
+            if (watch[column] is None) == (timestamp is None):
+                return
+            db.execute(f"UPDATE watches SET {column}=? WHERE id=?", (timestamp, watch_id))
+            if timestamp is not None:
+                self.cancel_reminders(db, watch_id)
+            elif ((column == "archived_at" and watch["booked_at"] is None) or
+                  (column == "booked_at" and watch["archived_at"] is None)):
+                db.execute("UPDATE watches SET next_reminder=? WHERE id=? AND next_reminder IS NOT NULL",
+                           (now + REMINDER_INTERVAL, watch_id))
+            if action == "restore":
+                db.execute("UPDATE watches SET next_check=? WHERE id=?", (now + INTERVAL, watch_id))
 
     def scheduled(self, now, dashboard_url=""):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            due = db.execute("SELECT id FROM watches WHERE next_check<=?", (now,)).fetchall()
+            due = db.execute("SELECT id FROM watches WHERE archived_at IS NULL AND next_check<=?", (now,)).fetchall()
             db.executemany("INSERT INTO history(watch_id,at,kind) VALUES(?,?,'scheduled')",
                            [(row["id"], now) for row in due])
-            db.execute("UPDATE watches SET next_check=? WHERE next_check<=?", (now + INTERVAL, now))
+            db.execute("UPDATE watches SET next_check=? WHERE archived_at IS NULL AND next_check<=?", (now + INTERVAL, now))
             if not self.mail_enabled or not dashboard_url:
                 return
             reminders = db.execute(
                 "SELECT watches.*,members.email FROM watches JOIN members ON members.id=watches.owner_id "
-                "WHERE next_reminder<=? AND ((owner_id=? AND (members.email<>'' OR ?)) "
+                "WHERE booked_at IS NULL AND archived_at IS NULL AND next_reminder<=? "
+                "AND ((owner_id=? AND (members.email<>'' OR ?)) "
                 "OR (members.active=1 AND members.email<>''))",
                 (now, OWNER_ID, self.owner_mail_enabled),
             ).fetchall()
@@ -191,24 +220,26 @@ class Store:
             watch = db.execute("SELECT * FROM watches WHERE id=? AND owner_id=?", (watch_id, owner_id)).fetchone()
             if watch is None:
                 raise ValueError("Watch not found.")
+            if watch["archived_at"] is not None:
+                raise ValueError("Restore this watch before recording a quote.")
             previous = db.execute(
                 "SELECT amount FROM history WHERE watch_id=? AND kind='total' ORDER BY id DESC LIMIT 1",
                 (watch_id,),
             ).fetchone()
-            db.execute("INSERT INTO history(watch_id,at,kind,amount) VALUES(?,?,?,?)",
-                       (watch_id, now, kind, cents))
+            saved_id = db.execute("INSERT INTO history(watch_id,at,kind,amount) VALUES(?,?,?,?)",
+                                  (watch_id, now, kind, cents)).lastrowid
             if kind != "total":
-                return
-            if watch["next_reminder"] is not None:
+                return saved_id
+            if watch["next_reminder"] is not None and watch["booked_at"] is None:
                 db.execute("UPDATE watches SET next_reminder=? WHERE id=?", (now + REMINDER_INTERVAL, watch_id))
                 self.cancel_reminders(db, watch_id)
             if not self.mail_enabled:
-                return
+                return saved_id
             member = db.execute(
                 "SELECT email FROM members WHERE id=? AND (id=? OR active=1)", (owner_id, OWNER_ID),
             ).fetchone()
             if not member or (not member["email"] and (owner_id != OWNER_ID or not self.owner_mail_enabled)):
-                return
+                return saved_id
             recipient = member["email"]
             old = previous["amount"] if previous else None
             target = watch["target"]
@@ -225,6 +256,7 @@ class Store:
                         f"Booked: {money(watch['booked'], currency)}\n\n{watch['url']}\n")
                 db.execute("INSERT INTO outbox(watch_id,subject,body,retry_at,recipient) VALUES(?,?,?,?,?)",
                            (watch_id, "Price Watch | " + " · ".join(reasons), body, now, recipient))
+            return saved_id
 
     def deliver(self, send, now):
         # One scheduler process per deployment. A relay acknowledgement can precede a crash.
@@ -234,17 +266,33 @@ class Store:
                 "AND (recipient<>'' OR ?) ORDER BY id LIMIT 10", (now, self.owner_mail_enabled)
             ).fetchall()
         for row in pending:
-            try:
-                send(row)
-            except (OSError, smtplib.SMTPException):
-                attempts = row["attempts"] + 1
-                with self.connect() as db:
-                    db.execute("UPDATE outbox SET attempts=?,retry_at=?,state=? WHERE id=?",
-                               (attempts, now + min(3600, 60 * 2 ** attempts),
-                                "failed" if attempts >= 6 else "pending", row["id"]))
+            if row["subject"] == REMINDER_SUBJECT:
+                with self.reminder_delivery:
+                    with self.connect() as db:
+                        eligible = db.execute(
+                            "SELECT 1 FROM outbox JOIN watches ON watches.id=outbox.watch_id "
+                            "WHERE outbox.id=? AND outbox.state='pending' "
+                            "AND booked_at IS NULL AND archived_at IS NULL AND next_reminder IS NOT NULL",
+                            (row["id"],),
+                        ).fetchone()
+                    if eligible:
+                        self.deliver_message(send, now, row)
             else:
-                with self.connect() as db:
-                    db.execute("UPDATE outbox SET state='sent',sent_at=? WHERE id=?", (now, row["id"]))
+                self.deliver_message(send, now, row)
+
+    def deliver_message(self, send, now, row):
+        try:
+            send(row)
+        except (OSError, smtplib.SMTPException):
+            attempts = row["attempts"] + 1
+            with self.connect() as db:
+                db.execute("UPDATE outbox SET attempts=?,retry_at=?,state=? WHERE id=? AND state='pending'",
+                           (attempts, now + min(3600, 60 * 2 ** attempts),
+                            "failed" if attempts >= 6 else "pending", row["id"]))
+        else:
+            with self.connect() as db:
+                db.execute("UPDATE outbox SET state='sent',sent_at=? WHERE id=? AND state='pending'",
+                           (now, row["id"]))
 
 
 def mail_failure_message(error):

@@ -31,3 +31,9 @@ main.shell{padding-bottom:2rem}.hero{margin-top:1rem;padding:clamp(1rem,3vw,1.8r
 .capture-dialog [hidden]{display:none}.capture-dialog img{object-fit:contain}
 
 .account-form + .account-form{margin-top:1rem}
+
+.watch-title,.watch-actions{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}
+.watch-actions{border-top:1px solid var(--line);margin-top:.75rem;padding-top:.75rem}
+.watch-actions button{font-size:.85rem}.watch-badge{padding:.2rem .55rem;border-radius:999px;background:var(--foam);color:var(--sea);font-size:.8rem;font-weight:750}
+.watch-archive{margin:1rem 0}.watch-archive>.card:first-of-type{margin-top:.65rem}
+.quote-saved{margin:.8rem 0 0;padding:.6rem .75rem;border:1px solid var(--line);border-radius:.6rem;background:var(--foam);color:var(--sea)}

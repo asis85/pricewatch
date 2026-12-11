@@ -118,8 +118,12 @@ class Dashboard:
         if method == "GET" and path == "/":
             query = env.get("QUERY_STRING", "")
             selected = re.fullmatch(r"quote=([1-9][0-9]{0,18})", query)
-            return response("200 OK", self.render(identity, quote_watch=int(selected[1]) if selected else None, show_add=query == "add=1"))
-        if method != "POST" or path not in {"/add", "/check", "/record", "/prices", "/reminder"}:
+            saved = re.fullmatch(r"saved=([1-9][0-9]{0,17})", query)
+            return response("200 OK", self.render(
+                identity, quote_watch=int(selected[1]) if selected else None, show_add=query == "add=1",
+                saved_id=int(saved[1]) if saved else None, show_archived=query == "archived=1",
+            ))
+        if method != "POST" or path not in {"/add", "/check", "/record", "/prices", "/reminder", "/watch-status"}:
             return response("404 Not Found", "Page not found.", "text/plain")
         if env.get("HTTP_ORIGIN") != self.origin:
             return response("403 Forbidden", "Origin does not match PUBLIC_ORIGIN.", "text/plain")
@@ -127,11 +131,11 @@ class Dashboard:
             fields = self.form_fields(env)
             if not hmac.compare_digest(fields.get("csrf", "").encode(), self.csrf_for(identity).encode()):
                 return response("403 Forbidden", "Reload the dashboard and try again.", "text/plain")
-            watch_id = self.submit(path, fields, identity)
+            location = self.submit(path, fields, identity)
         except (ValueError, KeyError) as error:
             return response("400 Bad Request", self.render(identity, error=str(error) if isinstance(error, ValueError)
                                                            else "A required field is missing.", fields=fields if "fields" in locals() else None))
-        return response("303 See Other", "", extra=[("Location", f"/#watch-{watch_id}")])
+        return response("303 See Other", "", extra=[("Location", location)])
 
     def form_fields(self, env):
         length = int(env.get("CONTENT_LENGTH") or "0")
@@ -385,7 +389,7 @@ class Dashboard:
             if not 0 < length <= MAX_PNG_BYTES or not re.fullmatch(r"[1-9][0-9]{0,17}", watch_id):
                 raise ValueError("Choose a watch and a PNG screenshot up to 5 MB.")
             with self.store.connect() as db:
-                watch = db.execute("SELECT currency FROM watches WHERE id=? AND owner_id=?", (int(watch_id), identity.id)).fetchone()
+                watch = db.execute("SELECT currency FROM watches WHERE id=? AND owner_id=? AND archived_at IS NULL", (int(watch_id), identity.id)).fetchone()
             if watch is None:
                 return "404 Not Found", "Watch not found."
             return "200 OK", read_png(env["wsgi.input"].read(length), watch["currency"])
@@ -399,11 +403,18 @@ class Dashboard:
         now = int(time.time())
         if path == "/add":
             with self.store.connect() as db:
-                return self.store.add(db, fields["title"], fields["url"], fields["profile"], fields["currency"],
-                                      amount(fields.get("target", "")), amount(fields.get("booked", "")), now, account_id)
+                watch_id = self.store.add(db, fields["title"], fields["url"], fields["profile"], fields["currency"],
+                                          amount(fields.get("target", "")), amount(fields.get("booked", "")), now, account_id)
+                return f"/#watch-{watch_id}"
         if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["watch"]):
             raise ValueError("Watch not found.")
         watch_id = int(fields["watch"])
+        if path == "/watch-status":
+            action = fields.get("action")
+            if action not in {"book", "unbook", "archive", "restore"}:
+                raise ValueError("Choose a valid watch action.")
+            self.store.set_watch_status(watch_id, account_id, action, now)
+            return f"/{'?archived=1' if action == 'archive' else ''}#watch-{watch_id}"
         if path == "/prices":
             reminder = fields.get("reminder") == "weekly" if "reminder" in fields else None
             if reminder and (not self.store.mail_enabled or not self.alert_address(identity)):
@@ -429,8 +440,9 @@ class Dashboard:
             if kind == "unavailable" and fields["total"].strip():
                 raise ValueError("Clear the total before reporting an unavailable booking.")
             total = amount(fields["total"], required=True) if kind == "total" else None
-            self.store.record(watch_id, kind, total, now, account_id)
-        return watch_id
+            saved = self.store.record(watch_id, kind, total, now, account_id)
+            return f"/?saved={saved}#watch-{watch_id}"
+        return f"/#watch-{watch_id}"
 
     def hidden(self, identity, watch=None):
         fields = f'<input type="hidden" name="csrf" value="{self.csrf_for(identity)}">'
@@ -438,13 +450,30 @@ class Dashboard:
             fields += f'<input type="hidden" name="watch" value="{watch}">'
         return fields
 
-    def render(self, identity, error=None, fields=None, quote_watch=None, show_add=False):
+    def render(self, identity, error=None, fields=None, quote_watch=None, show_add=False,
+               saved_id=None, show_archived=False):
         fields = fields or {}
         with self.store.connect() as db:
             watches = db.execute("SELECT * FROM watches WHERE owner_id=? ORDER BY id", (identity.id,)).fetchall()
+            active = [watch for watch in watches if watch["archived_at"] is None]
+            archived = [watch for watch in watches if watch["archived_at"] is not None]
+            saved = None if saved_id is None else db.execute(
+                "SELECT history.*,"
+                "(SELECT amount FROM history AS prior WHERE prior.watch_id=history.watch_id "
+                "AND prior.kind='total' AND prior.id<history.id ORDER BY prior.id DESC LIMIT 1) AS previous "
+                "FROM history JOIN watches ON watches.id=history.watch_id "
+                "WHERE history.id=? AND watches.owner_id=? AND history.kind IN ('total','unavailable')",
+                (saved_id, identity.id),
+            ).fetchone()
             cards = "".join(self.card(db, identity, watch, fields if fields.get("watch") == str(watch["id"]) else {},
-                                      show_quote=watch["id"] == quote_watch)
-                            for watch in watches)
+                                      show_quote=watch["id"] == quote_watch, saved=saved)
+                            for watch in active)
+            archive_cards = "".join(self.card(db, identity, watch, {}, saved=saved) for watch in archived)
+        archive = ""
+        if archived:
+            archive_open = show_archived or (saved is not None and any(watch["id"] == saved["watch_id"] for watch in archived))
+            archive = (f'<details class="watch-archive"{" open" if archive_open else ""}>'
+                       f'<summary>Archived watches ({len(archived)})</summary>{archive_cards}</details>')
         choices = "".join(f'<option{" selected" if currency == fields.get("currency") else ""}>{currency}</option>'
                           for currency in CURRENCIES)
         alert = f'<p role="alert" class="error">{e(error)}</p>' if error else ""
@@ -456,11 +485,12 @@ class Dashboard:
 <header class="brand"><div class="shell"><a href="/" aria-label="MyVoyageBoard Price Watch home">
 <span class="brand-mark" aria-hidden="true">≈</span> MyVoyageBoard</a><nav class="brand-nav" aria-label="Account navigation">{admin_link}<a href="/account">Account</a></nav></div></header>
 <main class="shell">
-<section class="hero"><div><h1>Price Watch</h1><p>{len(watches)} {"watch" if len(watches) == 1 else "watches"} · NCL quotes</p></div>
+<section class="hero"><div><h1>Price Watch</h1><p>{len(active)} {"watch" if len(active) == 1 else "watches"} · NCL quotes</p></div>
 <a class="button primary" href="/?add=1#add-watch">Add a watch</a></section>
 {alert}<details class="notice pricing-notice"><summary>{BLOCKED}</summary><p>{BLOCK_REASON}
  <a href="https://www.ncl.com/robots.txt" target="_blank" rel="noopener noreferrer">NCL robots policy ↗</a></p></details>
-{cards or '<p>No watches yet. Paste an NCL share link below to add one.</p>'}
+{cards or '<p>No current watches. Add a watch to track an NCL quote.</p>'}
+{archive}
 <details class="card add" id="add-watch"{" open" if add_open else ""}><summary>Add a watch</summary>
 <form method="post" action="/add" class="fields">{self.hidden(identity)}
 <label>Watch name<input name="title" required maxlength="100" value="{e(fields.get('title',''), quote=True)}" placeholder="Ship or itinerary"></label>
@@ -471,8 +501,10 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <div class="wide"><button class="primary">Create watch</button></div></form></details>
 </main></body></html>"""
 
-    def card(self, db, identity, watch, fields, show_quote=False):
+    def card(self, db, identity, watch, fields, show_quote=False, saved=None):
         key, currency = watch["id"], watch["currency"]
+        is_archived = watch["archived_at"] is not None
+        is_booked = watch["booked_at"] is not None
         source = dict((key, values[0]) for key, values in parse_qs(urlsplit(watch["url"]).query).items())
         observations = db.execute(
             "SELECT * FROM history WHERE watch_id=? AND kind IN ('total','unavailable') ORDER BY id DESC LIMIT 30",
@@ -522,7 +554,12 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
         reminder_active = watch["next_reminder"] is not None
         reminder_open = " open" if "reminder" in fields else ""
         reminder_details = f'<details{reminder_open}><summary>Email reminder</summary>'
-        if setup:
+        if is_booked:
+            reminder_details += "<p>Reminder emails are paused while this watch is marked as booked.</p>"
+            if reminder_active:
+                reminder_details += (f'<form method="post" action="/reminder">{self.hidden(identity, key)}'
+                                     '<button name="reminder" value="off">Turn off reminder</button></form>')
+        elif setup:
             reminder_details += f'<p>{e(setup)}</p>'
             if self.store.mail_enabled:
                 reminder_details += '<p><a href="/account#reminder-email">Set up your email</a></p>'
@@ -547,17 +584,47 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 <label>Booked total<input name="booked" inputmode="decimal" value="{booked_field}"></label>
 <div class="wide"><button>Save settings</button></div></form></details>
 """
-        return f"""<article class="card" id="watch-{key}"><header class="card-top">
+        confirmation = ""
+        if saved is not None and saved["watch_id"] == key:
+            if saved["kind"] == "total":
+                previous = saved["previous"]
+                change = (price_change(saved["amount"] - previous, currency)
+                          if previous is not None else "First quote")
+                confirmation = (f'<p class="quote-saved" role="status"><strong>Quote saved</strong> · '
+                                f'{money(saved["amount"], currency)} · {change}</p>')
+            else:
+                confirmation = '<p class="quote-saved" role="status"><strong>Availability saved</strong></p>'
+        badges = ('<span class="watch-badge">Booked</span>' if is_booked else '') + (
+            '<span class="watch-badge">Archived</span>' if is_archived else '')
+        check_link = "" if is_archived else (
+            f'<a class="button primary" href="/?quote={key}#quote-{key}" data-show-price-check>Check price</a>')
+        status_actions = f'<form class="watch-actions" method="post" action="/watch-status">{self.hidden(identity, key)}'
+        if is_archived:
+            status_actions += '<button name="action" value="restore">Restore watch</button>'
+        else:
+            status_actions += ('<button name="action" value="unbook">Unmark as booked</button>' if is_booked else
+                               '<button name="action" value="book">Mark as booked</button>')
+            status_actions += '<button name="action" value="archive">Archive watch</button>'
+        status_actions += "</form>"
+        top = f"""<article class="card" id="watch-{key}"><header class="card-top">
 <p class="metadata">NCL · {e(source['guests'])} {"guest" if source['guests'] == "1" else "guests"}
  · {e(source['stateroomTypeCode'])} {(' · ' + e(source['dates'])) if 'dates' in source else ''}</p>
-<h3>{e(watch['title'])}</h3>{f"<p>{e(description)}</p>" if description else ""}</header>
-<div class="quote-overview">
+<div class="watch-title"><h3>{e(watch['title'])}</h3>{badges}</div>{f"<p>{e(description)}</p>" if description else ""}</header>
+{confirmation}<div class="quote-overview">
 <div><p class="metadata">Last verified total</p><p class="verified-total">{money(current,currency)}</p>
 <p class="metadata">{quote_status}</p></div>
-<a class="button primary" href="/?quote={key}#quote-{key}" data-show-price-check>Check price</a>
+{check_link}
 </div>
 {f'<dl class="metrics">{comparisons}</dl>' if comparisons else ''}
-<details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
+"""
+        history_panel = f"""<details><summary>Quote history</summary>
+{history_chart([row['amount'] for row in quotes], currency)}
+<div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Total</th></tr></thead>
+<tbody>{table}</tbody></table></div></details>
+"""
+        if is_archived:
+            return top + history_panel + status_actions + "</article>"
+        return top + f"""<details id="quote-{key}"{" open" if show_quote or "result" in fields else ""}>
 <summary>Manual entry</summary>
 <form method="post" action="/record" class="fields" data-quote-form>{self.hidden(identity, key)}
 <p class="wide quote-status" data-screenshot-status role="status"></p>
@@ -599,13 +666,10 @@ placeholder="Sailing date, guests, exact cabin category, rate, packages and airf
 </form></details>
 {reminder_details}
 {settings}
-<details><summary>Quote history</summary>
-{history_chart([row['amount'] for row in quotes], currency)}
-<div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Total</th></tr></thead>
-<tbody>{table}</tbody></table></div></details>
+{history_panel}
 <details class="check-activity"><summary>Check activity</summary>
 <p>Next status check · {time_label(watch['next_check'])}</p><ul>{check_rows}</ul>
-</details></article>"""
+</details>{status_actions}</article>"""
 
 
 def make_dashboard():

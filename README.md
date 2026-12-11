@@ -32,6 +32,12 @@ NCL’s [robots policy](https://www.ncl.com/robots.txt) disallows automated acce
 6. With email configured, open **Email reminder** on any watch, set **Frequency** to **Weekly**, and save. If your account has no email address, open **Account → Reminder email**, request a verification code, and enter that code. An account’s verified address takes precedence over the owner fallback in Dokploy. It sends an email after a week without a saved quote, and a new verified total restarts the timer. Reminders are off by default.
 7. With SMTP configured, later manually verified totals trigger alerts when prices rise or fall. A quote at or below target triggers a target alert on the first comparable quote or when crossing from above. One email combines reasons per quote. The dashboard shows the latest queued email’s state. Failed sends retry with backoff and stop after six attempts. A crash after the SMTP relay accepts an email can cause a duplicate on restart.
 
+## Booked and archived watches
+
+Use **Mark as booked** to flag a voyage and pause its reminder emails. You can still save quotes for a booked watch. **Archive watch** moves it to **Archived watches**, keeps its quote history, and pauses quote entry, routine status checks, and reminders. **Restore watch** returns it to the main dashboard. If a restored watch is still booked, reminders remain paused. Otherwise, a previously enabled reminder starts a fresh week when the watch becomes active again.
+
+After saving a quote, Price Watch shows the exact saved amount and the change from the previous quote.
+
 ## Invite someone
 
 Sign in with the same owner username and password configured in Dokploy. Open **Admin → Invite a user**, enter their name and email, and select **Send invitation**. The email contains their setup link and sets their alert destination. If mail fails, you can copy the link from the confirmation page. If the SMTP relay accepts an invitation, use the recipient, send time and displayed Message ID with your mail provider to investigate inbox delivery. Each invitation works once and expires after three days. The invitee chooses a username and a password of at least eight characters, then starts with an empty dashboard. They see only their own watches and history. The owner can revoke pending links and disable a member’s access without deleting their watches. There is no public signup or self-service password reset.
